@@ -20,20 +20,24 @@ ENV VITE_GOOGLE_CLIENT_ID=$VITE_GOOGLE_CLIENT_ID
 RUN npm run build
 
 # ── Caddy Stage ────────────────────────────────────────────────────
-# The same Caddy release, rebuilt with golang.org/x/net v0.62.0: the
-# official 2.11.9 binary is built with v0.60.0, which has a known
-# vulnerability. Drop the --replace once a Caddy release ships v0.62.0 or
-# later (Trivy in .github/workflows/security.yml shows when).
+# The same Caddy release, rebuilt with golang.org/x/net v0.64.0 and
+# github.com/klauspost/compress v1.20.2: the versions it ships with have
+# known vulnerabilities. Drop each --replace once a Caddy release ships that
+# version or later (Trivy in .github/workflows/security.yml shows when).
 FROM caddy:2.11.9-builder-alpine AS caddy
 RUN xcaddy build v2.11.9 \
-    --replace golang.org/x/net=golang.org/x/net@v0.62.0 \
+    --replace golang.org/x/net=golang.org/x/net@v0.64.0 \
+    --replace github.com/klauspost/compress=github.com/klauspost/compress@v1.20.2 \
     --output /usr/bin/caddy
 
 # ── Runtime Stage ──────────────────────────────────────────────────
 FROM caddy:2.11.9-alpine
 
-# Security fixes released since the base image was built.
-RUN apk upgrade --no-cache
+# Security fixes released since the base image was built. A new date
+# (security.yml and deploy/ship-images.sh pass today's) reruns this layer
+# instead of reusing a cached one.
+ARG APT_UPGRADE_DATE=unset
+RUN echo "packages upgraded on ${APT_UPGRADE_DATE}" && apk upgrade --no-cache
 
 # The rebuilt binary, allowed to bind ports 80 and 443 without root.
 COPY --from=caddy /usr/bin/caddy /usr/bin/caddy
