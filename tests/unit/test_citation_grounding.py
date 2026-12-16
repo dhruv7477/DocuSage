@@ -229,6 +229,54 @@ class TestGroundCitations:
         )
         assert g.dropped == {1}
 
+    def test_a_two_letter_roman_numeral_is_a_fact(self):
+        # "Data Engineer II" is not the offer letter's "Senior Data Engineer".
+        g = ground_citations(
+            "The petition lists Data Engineer II [1].",
+            ["| Job title | Senior Data Engineer |"],
+            question="What is the job title on the petition?",
+        )
+        assert g.dropped == {1}
+
+    def test_a_comparison_run_finds_its_numbers_across_its_chunks(self):
+        sources = ["| Date of birth | 03/14/1995 |", "Date of birth\n\n14/03/1994"]
+        answer = "No: the petition lists 03/14/1995 and the passport 14/03/1994 [1][2]."
+        g = ground_citations(
+            answer, sources, question="Does the date of birth on the petition match?"
+        )
+        assert g.answer == answer
+
+    def test_each_chunk_of_a_comparison_run_must_state_one_of_its_numbers(self):
+        sources = ["| Date of birth | 03/14/1995 |", "Passport number\n\nX0000001"]
+        g = ground_citations(
+            "03/14/1995 (as listed in the H-1B petition summary) [1][2].",
+            sources,
+            question="What is the date of birth on the petition?",
+        )
+        assert g.answer == "03/14/1995 (as listed in the H-1B petition summary) [1]."
+
+    def test_a_date_restated_in_words_matches_the_date_on_the_page(self):
+        sources = ["| Date of birth | 03/14/1995 |"]
+        question = "What is the date of birth on the petition?"
+        same = ground_citations(
+            "03/14/1995, that is 14 March 1995 [1].", sources, question=question
+        )
+        other = ground_citations(
+            "03/14/1995, that is 14 March 1996 [1].", sources, question=question
+        )
+        assert (same.dropped, other.dropped) == (set(), {1})
+
+    def test_marks_is_a_reporting_word(self):
+        sources = [
+            "Part E. Paralegal checklist\n\nJob title matches offer letter\n\nYes"
+        ]
+        g = ground_citations(
+            "The paralegal checklist marks the job title as matching [1].",
+            sources,
+            question="Does the job title on the petition match the offer letter?",
+        )
+        assert g.dropped == set()
+
     def test_an_answer_without_citations_is_unchanged(self):
         g = ground_citations("No markers here.", SOURCES, question=NAME_QUESTION)
         assert g.answer == "No markers here."

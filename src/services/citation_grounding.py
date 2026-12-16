@@ -95,10 +95,15 @@ _REPORTING_WORDS = frozenset(
     specifie specify specified describe described refer referred call called
     whereas while however instead respectively both either neither
     match matche matched matching differ different same
+    mark marked confirm confirmed claim claimed report reported
     """.split()
 )
 # A token that is a number, date or amount ("03/14/1995", "128000", "15-1243").
 _NUMERIC_RE = re.compile(r"^[$€£]?\d[\d/.:-]*$")
+# Two-letter Roman numerals stay facts: "Data Engineer II" is not the
+# "Senior Data Engineer" of another page.
+_ROMAN_RE = re.compile(r"[ivx]{2}")
+_NUMBER_PARTS_RE = re.compile(r"[/.:-]")
 
 
 @dataclass
@@ -147,16 +152,19 @@ def ground_citations(
     last = 0
 
     for group in _GROUP_RE.finditer(answer):
+        original = [int(m) for m in _MARKER_RE.findall(group.group())]
+        run = [chunk_words[m - 1] for m in original if 1 <= m <= len(chunk_words)]
         segment = answer[last : group.start()]
         facts = _words(_claim(segment)) - question_words - _REPORTING_WORDS
         if not facts:
             # A run on its own line closes the list or paragraph above it.
             facts = _words(segment) - question_words - _REPORTING_WORDS
         targets: list[int] = []
-        for n in (int(m) for m in _MARKER_RE.findall(group.group())):
+        for n in original:
             target: int | None = n
             if facts and 1 <= n <= len(chunk_words):
-                if _supports(chunk_words[n - 1], facts):
+                chunk = chunk_words[n - 1]
+                if _supports(chunk, facts) or _supports_jointly(chunk, run, facts):
                     supported.add(n)
                 else:
                     target = _best_support(
@@ -174,7 +182,6 @@ def ground_citations(
                 targets.append(target)
 
         parts.append(answer[last : group.start()])
-        original = [int(m) for m in _MARKER_RE.findall(group.group())]
         if targets == original:
             parts.append(group.group())
         elif targets:
@@ -268,7 +275,7 @@ def _words(text: str) -> set[str]:
         word = word.strip(_EDGE_PUNCTUATION)
         if not any(ch.isalnum() for ch in word):
             continue
-        if word.isalpha() and len(word) <= 2:
+        if word.isalpha() and len(word) <= 2 and not _ROMAN_RE.fullmatch(word):
             continue
         if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
             word = word[:-1]
@@ -284,13 +291,53 @@ def _supports(chunk: set[str], facts: set[str]) -> bool:
     # though the words naming the document are not on it.
     # A bare year or a small number is too common to decide on its own, so at
     # least one of them must be specific (a full date, a code, an amount).
-    numbers = {w for w in facts if _NUMERIC_RE.match(w)}
-    specific = any(len(w) >= 5 or not w.lstrip("$€£").isdigit() for w in numbers)
-    if specific and numbers <= chunk:
+    if _numbers_on_page(_numbers(facts), chunk):
         return True
     if len(facts) <= SHORT_CLAIM_WORDS:
         return facts <= chunk
     return len(facts & chunk) >= SUPPORT_SHARE * len(facts)
+
+
+def _supports_jointly(chunk: set[str], run: list[set[str]], facts: set[str]) -> bool:
+    """
+    A claim that compares values from the chunks its run cites ("the
+    petition lists 03/14/1995 and the passport 14/03/1994 [1][2]"): its
+    numbers are on the run's chunks taken together, and this chunk states a
+    specific one.
+    """
+    numbers = _numbers(facts)
+    return (
+        len(run) > 1
+        and any(_is_specific(w) for w in numbers & chunk)
+        and _numbers_on_page(numbers, set().union(*run))
+    )
+
+
+def _numbers_on_page(numbers: set[str], page: set[str]) -> bool:
+    """
+    At least one number is specific, every specific one is on the page, and
+    every other one is on it too or is part of a date or code there ("14
+    March 1995" against "03/14/1995"; a different year is not).
+    """
+    specific = {w for w in numbers if _is_specific(w)}
+    if not specific or not specific <= page:
+        return False
+    parts = {
+        part.lstrip("0")
+        for word in _numbers(page)
+        for part in _NUMBER_PARTS_RE.split(word.lstrip("$€£"))
+    }
+    return all(w in page or w.lstrip("0") in parts for w in numbers - specific)
+
+
+def _numbers(facts: set[str]) -> set[str]:
+    """The numbers, dates, amounts and codes among `facts`."""
+    return {w for w in facts if _NUMERIC_RE.match(w)}
+
+
+def _is_specific(number: str) -> bool:
+    """A full date, a code or an amount; not a bare year or a small count."""
+    return len(number) >= 5 or not number.lstrip("$€£").isdigit()
 
 
 def _best_support(
