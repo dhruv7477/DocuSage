@@ -66,6 +66,17 @@ x-app-env: &app-env
   # model, a batch of 8 about 160 to 200 MB, at nearly the same speed.
   EMBEDDING_BATCH_SIZE: "8"
   RERANKER_BATCH_SIZE: "8"
+  # Small workspaces send every chunk to the model. A demo account holds at
+  # most 5 short documents, and a question that compares them (a petition
+  # against an offer letter and a passport) needs rows the reranker scores
+  # low. Dense search asks for 40 candidates, so a workspace of up to 39
+  # chunks is retrieved whole (a "small workspace", see rag_service.py), and
+  # up to 30 chunks within 5,000 tokens reach the prompt. Prompts grow to
+  # about 6K tokens, so Groq's free tier for gpt-oss-120b (about 200K tokens
+  # a day) then allows about 35 questions a day.
+  RETRIEVAL_CANDIDATE_K: "40"
+  RAG_TOP_K: "30"
+  RAG_CONTEXT_TOKENS: "5000"
   LOG_LEVEL: INFO
   # Abuse controls for a public URL (see DECISIONS_PENDING.md, D7). Rate-limit
   # counters live in Redis db 3 so restarts and every process share them.
