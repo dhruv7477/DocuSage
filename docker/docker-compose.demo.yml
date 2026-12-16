@@ -66,6 +66,17 @@ x-app-env: &app-env
   # model, a batch of 8 about 160 to 200 MB, at nearly the same speed.
   EMBEDDING_BATCH_SIZE: "8"
   RERANKER_BATCH_SIZE: "8"
+  # Small workspaces send every chunk to the model. A demo account holds at
+  # most 5 short documents, and a question that compares them (a petition
+  # against an offer letter and a passport) needs rows the reranker scores
+  # low. Dense search asks for 40 candidates, so a workspace of up to 39
+  # chunks is retrieved whole (a "small workspace", see rag_service.py), and
+  # up to 30 chunks within 5,000 tokens reach the prompt. Prompts grow to
+  # about 6K tokens, so Groq's free tier for gpt-oss-120b (about 200K tokens
+  # a day) then allows about 35 questions a day.
+  RETRIEVAL_CANDIDATE_K: "40"
+  RAG_TOP_K: "30"
+  RAG_CONTEXT_TOKENS: "5000"
   LOG_LEVEL: INFO
   # Abuse controls for a public URL (see DECISIONS_PENDING.md, D7). Rate-limit
   # counters live in Redis db 3 so restarts and every process share them.
@@ -74,11 +85,12 @@ x-app-env: &app-env
   QUOTA_MAX_DOCUMENTS: ${QUOTA_MAX_DOCUMENTS:-5}
   QUOTA_MAX_UPLOAD_MB: ${QUOTA_MAX_UPLOAD_MB:-25}
   # Groq's free tier for openai/gpt-oss-120b is about 200K tokens a day, and
-  # an answer uses about 3.5K, so the whole demo gets about 50 questions a
-  # day. Past the site-wide budget, visitors see "The demo has reached
-  # today's limit" instead of an error.
+  # an answer uses about 6K (see the retrieval settings above), so the free
+  # tier allows about 35 questions a day; the site-wide budget of 30 leaves
+  # some headroom. Past it, visitors see "The demo has reached today's
+  # limit" instead of an error.
   QUOTA_QUESTIONS_PER_DAY: ${QUOTA_QUESTIONS_PER_DAY:-10}
-  DEMO_GLOBAL_QUESTIONS_PER_DAY: ${DEMO_GLOBAL_QUESTIONS_PER_DAY:-50}
+  DEMO_GLOBAL_QUESTIONS_PER_DAY: ${DEMO_GLOBAL_QUESTIONS_PER_DAY:-30}
   # Sample documents for every new account, nightly wipe of uploads at
   # DEMO_WIPE_HOUR_UTC, and the notice on the sign-up page.
   DEMO_MODE: "true"

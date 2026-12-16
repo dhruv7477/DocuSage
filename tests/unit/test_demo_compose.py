@@ -64,7 +64,7 @@ def test_every_app_variable_is_a_setting() -> None:
     ("name", "expected"),
     [
         ("QUOTA_QUESTIONS_PER_DAY", "10"),
-        ("DEMO_GLOBAL_QUESTIONS_PER_DAY", "50"),
+        ("DEMO_GLOBAL_QUESTIONS_PER_DAY", "30"),
         ("RATE_LIMIT_CHAT_PER_MINUTE", "10"),
         ("DOC_SUMMARY_ENABLED", "false"),
         ("LLM_REASONING_EFFORT", "low"),

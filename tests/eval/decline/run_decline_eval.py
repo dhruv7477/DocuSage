@@ -391,8 +391,9 @@ def check_citations(
     Citation accuracy with no LLM call. A model that cites ANY included
     chunk for the answer (simulated as "<answer> [k].", k = 1..n) must end
     up, after the app's citation rule (`finalize_rag_answer`), showing only
-    citations to chunks whose page text contains the answer. When no
-    included chunk has it, the answer must become the decline instead.
+    citations to chunks whose page text contains the answer. A citation
+    never moves to another document, so when no included chunk of chunk k's
+    document has the answer, the answer must become the decline instead.
     Returns (citations checked, k values that missed).
     """
     answer = question.answer or ""
@@ -403,7 +404,8 @@ def check_citations(
             f"{answer} [{k}].", sources, question=question.question
         )
         cited = [int(n) for n in re.findall(r"\[(\d+)\]", final.answer)]
-        if any(holds):
+        document = sources[k - 1].document_id
+        if any(h for h, s in zip(holds, sources) if s.document_id == document):
             ok = bool(cited) and all(holds[n - 1] for n in cited)
         else:
             ok = final.answer == NO_ANSWER_PHRASE and not final.sources

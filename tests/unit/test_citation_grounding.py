@@ -12,6 +12,8 @@ and carries a "Not from your documents" label and no sources. A claim that
 loses every citation it had stays, and the answer gets a note.
 """
 
+from unittest.mock import patch
+
 import pytest
 
 from src.services.citation_grounding import (
@@ -198,14 +200,91 @@ class TestGroundCitations:
         )
         assert g.answer == "University of Eastmoor, B.S. in Computer Science [1]."
 
+    def test_reporting_words_are_not_facts(self):
+        # "lists" is how the answer refers to the page, not what the page says.
+        sources = ["| Job title | Data Engineer II |\n| SOC code | 15-1243 |"]
+        g = ground_citations(
+            "The petition lists Data Engineer II [1].",
+            sources,
+            question="What is the job title on the petition?",
+        )
+        assert g.answer == "The petition lists Data Engineer II [1]."
+
+    def test_a_specific_number_on_the_page_supports_its_claim(self):
+        # The words naming the document are not on the page; the date is.
+        sources = ["| Family name | KULKARNI |\n| Date of birth | 03/14/1995 |"]
+        g = ground_citations(
+            "03/14/1995 (as listed in the H-1B petition summary) [1].",
+            sources,
+            question="What is the date of birth on the petition?",
+        )
+        assert g.dropped == set()
+
+    def test_a_bare_year_is_not_enough_on_its_own(self):
+        sources = ["Highest degree: M.S. Computer Science, 2020"]
+        g = ground_citations(
+            "She studied Mechanical Engineering until 2020 [1].",
+            sources,
+            question="What did she study?",
+        )
+        assert g.dropped == {1}
+
+    def test_a_two_letter_roman_numeral_is_a_fact(self):
+        # "Data Engineer II" is not the offer letter's "Senior Data Engineer".
+        g = ground_citations(
+            "The petition lists Data Engineer II [1].",
+            ["| Job title | Senior Data Engineer |"],
+            question="What is the job title on the petition?",
+        )
+        assert g.dropped == {1}
+
+    def test_a_comparison_run_finds_its_numbers_across_its_chunks(self):
+        sources = ["| Date of birth | 03/14/1995 |", "Date of birth\n\n14/03/1994"]
+        answer = "No: the petition lists 03/14/1995 and the passport 14/03/1994 [1][2]."
+        g = ground_citations(
+            answer, sources, question="Does the date of birth on the petition match?"
+        )
+        assert g.answer == answer
+
+    def test_each_chunk_of_a_comparison_run_must_state_one_of_its_numbers(self):
+        sources = ["| Date of birth | 03/14/1995 |", "Passport number\n\nX0000001"]
+        g = ground_citations(
+            "03/14/1995 (as listed in the H-1B petition summary) [1][2].",
+            sources,
+            question="What is the date of birth on the petition?",
+        )
+        assert g.answer == "03/14/1995 (as listed in the H-1B petition summary) [1]."
+
+    def test_a_date_restated_in_words_matches_the_date_on_the_page(self):
+        sources = ["| Date of birth | 03/14/1995 |"]
+        question = "What is the date of birth on the petition?"
+        same = ground_citations(
+            "03/14/1995, that is 14 March 1995 [1].", sources, question=question
+        )
+        other = ground_citations(
+            "03/14/1995, that is 14 March 1996 [1].", sources, question=question
+        )
+        assert (same.dropped, other.dropped) == (set(), {1})
+
+    def test_marks_is_a_reporting_word(self):
+        sources = [
+            "Part E. Paralegal checklist\n\nJob title matches offer letter\n\nYes"
+        ]
+        g = ground_citations(
+            "The paralegal checklist marks the job title as matching [1].",
+            sources,
+            question="Does the job title on the petition match the offer letter?",
+        )
+        assert g.dropped == set()
+
     def test_an_answer_without_citations_is_unchanged(self):
         g = ground_citations("No markers here.", SOURCES, question=NAME_QUESTION)
         assert g.answer == "No markers here."
 
 
-def _source(n: int, text: str) -> CitedSource:
+def _source(n: int, text: str, document_id: str = "doc-1") -> CitedSource:
     return CitedSource(
-        document_id="doc-1",
+        document_id=document_id,
         chunk_id=f"chunk-{n}",
         source_filename="resume.pdf",
         page_number=n,
@@ -289,3 +368,47 @@ class TestFinalizeRagAnswer:
         )
         assert final.answer == "Talia Brennerholt [2]."
         assert final.label is None
+
+
+class TestDocuments:
+    """A citation that fails is never moved onto another document."""
+
+    def test_a_citation_stays_within_its_document(self):
+        sources = [
+            _source(1, "| Job title | Data Engineer II |", "petition"),
+            _source(2, "| Job title | Senior Data Engineer |", "offer-letter"),
+        ]
+        final = finalize_rag_answer(
+            "The petition gives Senior Data Engineer [1].",
+            sources,
+            question="Which job title does the petition give?",
+        )
+        # [2] states the words but is a different document: [1] is dropped.
+        assert final.answer == NO_ANSWER_PHRASE
+
+    def test_a_citation_still_moves_within_its_document(self):
+        sources = [
+            _source(1, "Part B. Position", "petition"),
+            _source(2, "| Offered wage | $128,000 per year |", "petition"),
+        ]
+        final = finalize_rag_answer(
+            "The offered wage is $128,000 per year [1].",
+            sources,
+            question="What is the offered wage?",
+        )
+        assert final.answer == "The offered wage is $128,000 per year [2]."
+
+    def test_an_answer_replaced_by_the_decline_is_logged(self):
+        with patch("src.services.citation_grounding.log") as log:
+            finalize_rag_answer(
+                "She speaks fluent Portuguese [1].",
+                [_source(1, "AWS Certified Data Engineer")],
+                question="Which languages does she speak?",
+            )
+        events = [
+            c
+            for c in log.info.call_args_list
+            if c.args[0] == "answer_replaced_by_decline"
+        ]
+        assert len(events) == 1
+        assert events[0].kwargs["preview"] == "She speaks fluent Portuguese [1]."
