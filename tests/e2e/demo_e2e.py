@@ -191,7 +191,7 @@ def main() -> None:
         check(
             info["enabled"]
             and info["questions_per_day"] == 10
-            and info["site_questions_per_day"] == 50
+            and info["site_questions_per_day"] == 30
             and info["llm_host"],
             f"demo info is public and reports the limits: {info}",
         )
