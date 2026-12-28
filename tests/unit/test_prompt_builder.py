@@ -142,6 +142,18 @@ class TestPromptBuilder:
         assert "[1]" in sys_text  # example citation form is shown
         assert NO_ANSWER_PHRASE in sys_text
 
+    def test_grounded_prompt_treats_a_documents_own_check_as_a_claim(self):
+        # A petition's checklist said "Yes" to every match; the model answered
+        # "Yes, the titles match" from it while the titles differed.
+        sys_text = (
+            PromptBuilder()
+            .build(query="Q", search_results=[_make_result("X.")])
+            .messages[0]
+            .content
+        )
+        assert "is a claim, not evidence" in sys_text
+        assert "compare the values themselves" in sys_text
+
     def test_abstention_swaps_to_no_answer_branch(self):
         builder = PromptBuilder()
         result = builder.build(
