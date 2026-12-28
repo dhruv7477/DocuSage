@@ -370,6 +370,64 @@ class TestFinalizeRagAnswer:
         assert final.label is None
 
 
+class TestGroupedMarkers:
+    """
+    A model comparing two documents may put both markers after the first
+    value ("Data Engineer II [8] [6], while the offer letter specifies Senior
+    Data Engineer."). Each marker belongs with the claim its page states.
+    """
+
+    PETITION = (
+        "Part B. Position\n\nJob title\n\nData Engineer II\n\nSOC code\n\n15-1243"
+    )
+    OFFER = "Job title\n\nSenior Data Engineer\n\nStart date\n\n1 October 2027"
+    QUESTION = "Does the job title on the petition match the offer letter?"
+
+    def _finalize(self, answer: str):
+        sources = [
+            _source(1, self.PETITION, "petition"),
+            _source(2, self.OFFER, "offer-letter"),
+        ]
+        return finalize_rag_answer(answer, sources, question=self.QUESTION)
+
+    def test_a_marker_moves_to_the_later_claim_its_page_states(self):
+        final = self._finalize(
+            "No. The petition lists the position as **Data Engineer II** [1] [2], "
+            "while the offer letter specifies the role as **Senior Data Engineer**."
+        )
+        assert final.answer == (
+            "No. The petition lists the position as **Data Engineer II** [1], "
+            "while the offer letter specifies the role as **Senior Data Engineer** [2]."
+        )
+        assert final.label is None
+
+    def test_markers_already_on_their_own_claims_stay(self):
+        answer = (
+            "No. The petition lists **Data Engineer II** [1], while the offer "
+            "letter lists **Senior Data Engineer** [2]."
+        )
+        assert self._finalize(answer).answer == answer
+
+    def test_a_grouped_marker_whose_page_states_neither_claim_is_dropped(self):
+        final = self._finalize(
+            "No. The petition lists Data Engineer II [1] [2], while the offer "
+            "letter lists a Principal Engineer."
+        )
+        assert final.answer == (
+            "No. The petition lists Data Engineer II [1], while the offer letter "
+            "lists a Principal Engineer."
+        )
+
+    def test_a_grouped_marker_moves_to_the_next_bullet(self):
+        final = self._finalize(
+            "No:\n- Petition: Data Engineer II [1] [2]\n- Offer letter: Senior Data Engineer"
+        )
+        assert final.answer == (
+            "No:\n- Petition: Data Engineer II [1]\n- Offer letter: Senior Data Engineer [2]"
+        )
+        assert final.label is None
+
+
 class TestNamesBesideNumbers:
     """
     A specific number on the page supports its claim even when the words

@@ -123,6 +123,9 @@ class GroundedCitations:
     moved: dict[int, int] = field(default_factory=dict)  # source n -> source m
     dropped: set[int] = field(default_factory=set)  # cited, never supported
     unlinked: int = 0  # claims that had citations and lost all of them
+    # Sources whose marker moved to a later claim of the same sentence or
+    # list, the one their page states.
+    placed: set[int] = field(default_factory=set)
 
 
 @dataclass(frozen=True)
@@ -153,6 +156,12 @@ def ground_citations(
     X [1]" onto the offer letter would show the wrong document as its source.
     `source_names[n - 1]`, the file name behind [n], keeps the words that name
     that document from counting as a name the page must state.
+
+    A model comparing documents may put every marker after the first value
+    ("Data Engineer II [1] [2], while the offer letter specifies Senior Data
+    Engineer."). A marker whose page does not state its own claim but states
+    the next uncited one, up to the next sentence end, line or marker, is
+    placed at the end of that claim instead.
     """
     question_words = _words(question)
     chunk_words = [_words(text) for text in source_texts]
@@ -160,11 +169,15 @@ def ground_citations(
     moved: dict[int, int] = {}
     supported: set[int] = set()
     dropped: set[int] = set()
+    placed: set[int] = set()
     unlinked = 0
     parts: list[str] = []
     last = 0
+    groups = list(_GROUP_RE.finditer(answer))
+    # Markers placed after a later claim: position in `answer` -> sources.
+    insertions: dict[int, list[int]] = {}
 
-    for group in _GROUP_RE.finditer(answer):
+    for i, group in enumerate(groups):
         original = [int(m) for m in _MARKER_RE.findall(group.group())]
         run = [chunk_words[m - 1] for m in original if 1 <= m <= len(chunk_words)]
         segment = answer[last : group.start()]
@@ -175,16 +188,31 @@ def ground_citations(
             claim = segment
             facts = _words(claim) - question_words - _REPORTING_WORDS
         names = _named(claim) - question_words - _REPORTING_WORDS
+        next_start = groups[i + 1].start() if i + 1 < len(groups) else len(answer)
+        tail = _uncited_tail(answer, group.end(), next_start)
+        if tail is not None:
+            tail_text = answer[tail[0] : tail[1]]
+            tail_facts = _words(tail_text) - question_words - _REPORTING_WORDS
+            tail_names = _named(tail_text) - question_words - _REPORTING_WORDS
         targets: list[int] = []
         for n in original:
             target: int | None = n
             if facts and 1 <= n <= len(chunk_words):
                 chunk = chunk_words[n - 1]
-                own = names - (name_words[n - 1] if n <= len(name_words) else set())
+                document_words = name_words[n - 1] if n <= len(name_words) else set()
+                own = names - document_words
                 if _supports(chunk, facts, own) or _supports_jointly(
                     chunk, run, facts, own
                 ):
                     supported.add(n)
+                elif tail is not None and _states(
+                    chunk, tail_facts, tail_names - document_words
+                ):
+                    at = insertions.setdefault(tail[1], [])
+                    if n not in at:
+                        at.append(n)
+                    placed.add(n)
+                    target = None
                 else:
                     target = _best_support(
                         chunk_words,
@@ -201,7 +229,7 @@ def ground_citations(
             if target is not None and target not in targets:
                 targets.append(target)
 
-        parts.append(answer[last : group.start()])
+        parts.append(_with_insertions(answer, last, group.start(), insertions))
         if targets == original:
             parts.append(group.group())
         elif targets:
@@ -211,10 +239,49 @@ def ground_citations(
             unlinked += 1
         last = group.end()
 
-    parts.append(answer[last:])
+    parts.append(_with_insertions(answer, last, len(answer), insertions))
     return GroundedCitations(
-        answer="".join(parts), moved=moved, dropped=dropped, unlinked=unlinked
+        answer="".join(parts),
+        moved=moved,
+        dropped=dropped,
+        unlinked=unlinked,
+        placed=placed,
     )
+
+
+def _uncited_tail(answer: str, start: int, end: int) -> tuple[int, int] | None:
+    """
+    The claim right after a run of markers, as (start, end) in `answer`, when
+    no marker follows it: it ends at a sentence end or a line break before
+    the next run, or at the end of the answer. The end excludes the closing
+    punctuation, so a marker goes before it.
+    """
+    content = re.search(r"[^\W_]", answer[start:end])
+    if content is None:
+        return None
+    first = start + content.start()
+    boundary = _CLAIM_START_RE.search(answer, first, end)
+    if boundary is not None:
+        stop = boundary.start()
+    elif end == len(answer):
+        stop = end
+    else:
+        return None  # it runs into the next run of markers: that run cites it
+    while stop > first and answer[stop - 1] in " \t.,;:!?":
+        stop -= 1
+    return first, stop
+
+
+def _with_insertions(
+    answer: str, start: int, end: int, insertions: dict[int, list[int]]
+) -> str:
+    """`answer[start:end]` with the placed markers written in."""
+    out: list[str] = []
+    for at in sorted(p for p in insertions if start <= p <= end):
+        out.append(answer[start:at] + " " + "".join(f"[{n}]" for n in insertions[at]))
+        start = at
+    out.append(answer[start:end])
+    return "".join(out)
 
 
 def finalize_rag_answer(
@@ -245,11 +312,12 @@ def finalize_rag_answer(
         source_documents=[s.document_id for s in sources],
         source_names=[s.source_filename for s in sources],
     )
-    if grounded.moved or grounded.dropped:
+    if grounded.moved or grounded.dropped or grounded.placed:
         log.info(
             "citations_grounded",
             moved=grounded.moved,
             dropped=sorted(grounded.dropped),
+            placed=sorted(grounded.placed),
         )
     if not _MARKER_RE.search(grounded.answer):
         # Every citation failed: record what the model wrote, so a wrongly
@@ -323,6 +391,11 @@ def _supports(chunk: set[str], facts: set[str], names: set[str] | None = None) -
     if len(facts) <= SHORT_CLAIM_WORDS:
         return facts <= chunk
     return len(facts & chunk) >= SUPPORT_SHARE * len(facts)
+
+
+def _states(chunk: set[str], facts: set[str], names: set[str]) -> bool:
+    """The page states the claim, with every name and title it gives."""
+    return bool(facts) and names <= chunk and _supports(chunk, facts, names)
 
 
 def _supports_jointly(
