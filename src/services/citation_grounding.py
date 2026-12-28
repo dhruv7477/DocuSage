@@ -112,6 +112,38 @@ _MONTHS = frozenset(
     """.split()
 )
 _FILE_NAME_SEPARATORS_RE = re.compile(r"[_.]+")
+# Dates in the forms answers and pages use, read to a canonical YYYY-MM-DD
+# word, so "14 March 1994" in an answer matches "14/03/1994" on a page.
+_MONTH_NUMBERS = {
+    name: number
+    for number, names in enumerate(
+        (
+            ("january", "jan"),
+            ("february", "feb"),
+            ("march", "mar"),
+            ("april", "apr"),
+            ("may",),
+            ("june", "jun"),
+            ("july", "jul"),
+            ("august", "aug"),
+            ("september", "sep", "sept"),
+            ("october", "oct"),
+            ("november", "nov"),
+            ("december", "dec"),
+        ),
+        1,
+    )
+    for name in names
+}
+_MONTH = "|".join(sorted(_MONTH_NUMBERS, key=len, reverse=True))
+_NUMERIC_DATE_RE = re.compile(r"\b(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})\b")
+_ISO_DATE_RE = re.compile(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b")
+_DAY_MONTH_RE = re.compile(
+    rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+({_MONTH})\.?,?\s+(\d{{4}})\b"
+)
+_MONTH_DAY_RE = re.compile(
+    rf"\b({_MONTH})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?,?\s+(\d{{4}})\b"
+)
 _RUN_END = (",", ";", ":", ".", "!", "?")
 
 
@@ -370,7 +402,31 @@ def _words(text: str) -> set[str]:
             word = word[:-1]
         if word not in _STOPWORDS:
             words.add(word)
-    return words
+    return words | _dates(text)
+
+
+def _dates(text: str) -> set[str]:
+    """
+    Every date in `text` as a YYYY-MM-DD word. A numeric date whose day and
+    month could be either way round ("03/04/2020") gives both readings.
+    """
+    lowered = _normalise(text).lower()
+    found: set[str] = set()
+
+    def add(year: str, month: int, day: int) -> None:
+        if 1 <= month <= 12 and 1 <= day <= 31:
+            found.add(f"{year}-{month:02d}-{day:02d}")
+
+    for a, b, year in _NUMERIC_DATE_RE.findall(lowered):
+        add(year, int(a), int(b))  # month first (03/14/1995)
+        add(year, int(b), int(a))  # day first (14/03/1994)
+    for year, month, day in _ISO_DATE_RE.findall(lowered):
+        add(year, int(month), int(day))
+    for day, month, year in _DAY_MONTH_RE.findall(lowered):
+        add(year, _MONTH_NUMBERS[month], int(day))
+    for month, day, year in _MONTH_DAY_RE.findall(lowered):
+        add(year, _MONTH_NUMBERS[month], int(day))
+    return found
 
 
 def _supports(chunk: set[str], facts: set[str], names: set[str] | None = None) -> bool:

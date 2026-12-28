@@ -370,6 +370,43 @@ class TestFinalizeRagAnswer:
         assert final.label is None
 
 
+class TestDatesInWords:
+    """
+    A date written in words is the same date as its numeric form on the page:
+    the model wrote "14 March 1994 [3]" for a passport reading "14/03/1994".
+    """
+
+    PASSPORT = (
+        "Date of birth\n\n14/03/1994\n\nDates on this page are in DD/MM/YYYY format."
+    )
+    PETITION = "| Date of birth | 03/14/1995 |"
+    QUESTION = "Does the date of birth on the passport match the petition?"
+
+    def _dropped(self, claim: str, page: str) -> set[int]:
+        return ground_citations(claim, [page], question=self.QUESTION).dropped
+
+    def test_day_month_year_in_words_matches_the_numeric_date(self):
+        claim = "The passport lists the date of birth as 14 March 1994 [1]."
+        assert self._dropped(claim, self.PASSPORT) == set()
+
+    def test_month_day_year_in_words_matches_the_numeric_date(self):
+        assert (
+            self._dropped("The petition gives March 14, 1995 [1].", self.PETITION)
+            == set()
+        )
+
+    def test_a_different_year_in_words_does_not_match(self):
+        assert self._dropped(
+            "The passport gives 14 March 1995 [1].", self.PASSPORT
+        ) == {1}
+
+    def test_an_ambiguous_numeric_date_matches_either_reading(self):
+        page = "Signed on 03/04/2020."
+        assert self._dropped("Signed on 4 March 2020 [1].", page) == set()
+        assert self._dropped("Signed on 3 April 2020 [1].", page) == set()
+        assert self._dropped("Signed on 5 March 2020 [1].", page) == {1}
+
+
 class TestGroupedMarkers:
     """
     A model comparing two documents may put both markers after the first
