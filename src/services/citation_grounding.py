@@ -104,6 +104,15 @@ _NUMERIC_RE = re.compile(r"^[$€£]?\d[\d/.:-]*$")
 # "Senior Data Engineer" of another page.
 _ROMAN_RE = re.compile(r"[ivx]{2}")
 _NUMBER_PARTS_RE = re.compile(r"[/.:-]")
+# Months restate a date whose numbers are checked on their own.
+_MONTHS = frozenset(
+    """
+    january february march april may june july august september october
+    november december jan feb mar apr jun jul aug sep sept oct nov dec
+    """.split()
+)
+_FILE_NAME_SEPARATORS_RE = re.compile(r"[_.]+")
+_RUN_END = (",", ";", ":", ".", "!", "?")
 
 
 @dataclass
@@ -131,6 +140,7 @@ def ground_citations(
     *,
     question: str,
     source_documents: list[str] | None = None,
+    source_names: list[str] | None = None,
 ) -> GroundedCitations:
     """
     Re-point each [n] in `answer` to a source whose text states the claim,
@@ -141,9 +151,12 @@ def ground_citations(
     `source_documents[n - 1]` names the document behind [n], a citation only
     moves to another chunk of the same document: moving "the petition says
     X [1]" onto the offer letter would show the wrong document as its source.
+    `source_names[n - 1]`, the file name behind [n], keeps the words that name
+    that document from counting as a name the page must state.
     """
     question_words = _words(question)
     chunk_words = [_words(text) for text in source_texts]
+    name_words = [_file_name_words(name) for name in source_names or []]
     moved: dict[int, int] = {}
     supported: set[int] = set()
     dropped: set[int] = set()
@@ -155,21 +168,28 @@ def ground_citations(
         original = [int(m) for m in _MARKER_RE.findall(group.group())]
         run = [chunk_words[m - 1] for m in original if 1 <= m <= len(chunk_words)]
         segment = answer[last : group.start()]
-        facts = _words(_claim(segment)) - question_words - _REPORTING_WORDS
+        claim = _claim(segment)
+        facts = _words(claim) - question_words - _REPORTING_WORDS
         if not facts:
             # A run on its own line closes the list or paragraph above it.
-            facts = _words(segment) - question_words - _REPORTING_WORDS
+            claim = segment
+            facts = _words(claim) - question_words - _REPORTING_WORDS
+        names = _named(claim) - question_words - _REPORTING_WORDS
         targets: list[int] = []
         for n in original:
             target: int | None = n
             if facts and 1 <= n <= len(chunk_words):
                 chunk = chunk_words[n - 1]
-                if _supports(chunk, facts) or _supports_jointly(chunk, run, facts):
+                own = names - (name_words[n - 1] if n <= len(name_words) else set())
+                if _supports(chunk, facts, own) or _supports_jointly(
+                    chunk, run, facts, own
+                ):
                     supported.add(n)
                 else:
                     target = _best_support(
                         chunk_words,
                         facts,
+                        own,
                         same_document_as=n,
                         documents=source_documents,
                     )
@@ -223,6 +243,7 @@ def finalize_rag_answer(
         [s.text for s in sources],
         question=question,
         source_documents=[s.document_id for s in sources],
+        source_names=[s.source_filename for s in sources],
     )
     if grounded.moved or grounded.dropped:
         log.info(
@@ -284,33 +305,80 @@ def _words(text: str) -> set[str]:
     return words
 
 
-def _supports(chunk: set[str], facts: set[str]) -> bool:
+def _supports(chunk: set[str], facts: set[str], names: set[str] | None = None) -> bool:
     # Dates, amounts and codes are the facts that matter most and the ones a
     # page states verbatim: "03/14/1995 (as listed in the H-1B petition
     # summary)" is supported by a page that reads "Date of birth: 03/14/1995",
     # though the words naming the document are not on it.
     # A bare year or a small number is too common to decide on its own, so at
     # least one of them must be specific (a full date, a code, an amount).
-    if _numbers_on_page(_numbers(facts), chunk):
+    numbers = _numbers(facts)
+    # A claim about such a value holds only where the names and titles it
+    # states are on the page too, whichever rule would accept it: the
+    # petition's $128,000 does not support "Senior Data Engineer at $128,000".
+    if any(_is_specific(w) for w in numbers) and not (names or set()) <= chunk:
+        return False
+    if _numbers_on_page(numbers, chunk):
         return True
     if len(facts) <= SHORT_CLAIM_WORDS:
         return facts <= chunk
     return len(facts & chunk) >= SUPPORT_SHARE * len(facts)
 
 
-def _supports_jointly(chunk: set[str], run: list[set[str]], facts: set[str]) -> bool:
+def _supports_jointly(
+    chunk: set[str], run: list[set[str]], facts: set[str], names: set[str]
+) -> bool:
     """
     A claim that compares values from the chunks its run cites ("the
     petition lists 03/14/1995 and the passport 14/03/1994 [1][2]"): its
-    numbers are on the run's chunks taken together, and this chunk states a
-    specific one.
+    numbers and names are on the run's chunks taken together, and this chunk
+    states a specific number.
     """
     numbers = _numbers(facts)
+    together = set().union(*run) if run else set()
     return (
         len(run) > 1
         and any(_is_specific(w) for w in numbers & chunk)
-        and _numbers_on_page(numbers, set().union(*run))
+        and _numbers_on_page(numbers, together)
+        and names <= together
     )
+
+
+def _named(claim: str) -> set[str]:
+    """
+    The words of the names and titles a claim states: runs of capitalised
+    words ("Senior Data Engineer", "Aarav Kulkarni"), except a lone one that
+    opens the claim ("Born on ..."). Codes with digits ("H-1B") and months
+    are left out: numbers are checked on their own.
+    """
+    runs: list[tuple[list[str], bool]] = []
+    run: list[str] = []
+    opens = False
+    position = 0
+    for raw in claim.split():
+        token = raw.strip(_EDGE_PUNCTUATION)
+        if not any(ch.isalnum() for ch in token):
+            continue
+        if token[:1].isupper() and not any(ch.isdigit() for ch in token):
+            if not run:
+                opens = position == 0
+            run.append(token)
+        elif run:
+            runs.append((run, opens))
+            run = []
+        position += 1
+        if run and raw.rstrip("*_)\"'”’").endswith(_RUN_END):
+            runs.append((run, opens))
+            run = []
+    if run:
+        runs.append((run, opens))
+    named = " ".join(" ".join(r) for r, first in runs if len(r) > 1 or not first)
+    return _words(named) - _MONTHS
+
+
+def _file_name_words(name: str) -> set[str]:
+    """The words of a file name: "03_H-1B_petition.pdf" gives h-1b and petition."""
+    return _words(_FILE_NAME_SEPARATORS_RE.sub(" ", name))
 
 
 def _numbers_on_page(numbers: set[str], page: set[str]) -> bool:
@@ -343,6 +411,7 @@ def _is_specific(number: str) -> bool:
 def _best_support(
     chunks: list[set[str]],
     facts: set[str],
+    names: set[str] | None = None,
     *,
     same_document_as: int | None = None,
     documents: list[str] | None = None,
@@ -361,6 +430,6 @@ def _best_support(
         if document is not None and n <= len(docs) and docs[n - 1] != document:
             continue
         share = len(facts & chunk) / len(facts)
-        if share > best_share and _supports(chunk, facts):
+        if share > best_share and _supports(chunk, facts, names):
             best, best_share = n, share
     return best
