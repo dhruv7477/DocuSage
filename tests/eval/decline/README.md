@@ -33,6 +33,9 @@ wage). A comparison or a list also has `also`, the other values its answer
 states, each from its own chunk: "Does the job title on the petition match
 the offer letter?" needs "Data Engineer II" and "Senior Data Engineer".
 Every value must reach the prompt, and the citation check runs per value.
+`forms` lists other spellings that state a value on a page: the petition's
+"10/01/2027" states the offer letter's "1 October 2027", so a citation
+to it is right.
 
 | Category | Expected | Count | Examples |
 |---|---|---|---|

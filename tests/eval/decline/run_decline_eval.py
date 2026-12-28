@@ -213,11 +213,18 @@ class Question:
     # chunk ("Data Engineer II" on the petition, "Senior Data Engineer" on
     # the offer letter). Every value must reach the prompt.
     also: list[str] = field(default_factory=list)
+    # Other spellings that state a value on a page, such as a date in numbers
+    # ("10/01/2027" for "1 October 2027"). A citation to such a page is right.
+    forms: dict[str, list[str]] = field(default_factory=dict)
 
     @property
     def values(self) -> list[str]:
         """Every value the answer must state and cite."""
         return [self.answer, *self.also] if self.answer else []
+
+    def spellings(self, value: str) -> list[str]:
+        """The value and its other spellings."""
+        return [value, *self.forms.get(value, [])]
 
     @property
     def expected(self) -> str:
@@ -418,7 +425,8 @@ def check_citations(
     Citation accuracy with no LLM call. A model that cites ANY included
     chunk for a value of the answer (simulated as "<value> [k].", k = 1..n)
     must end up, after the app's citation rule (`finalize_rag_answer`),
-    showing only citations to chunks whose page text contains the value. A
+    showing only citations to chunks whose page text states the value (in
+    any of its spellings). A
     citation never moves to another document, so when no included chunk of
     chunk k's document has the value, the answer must become the decline.
     Returns (citations checked, the misses as "[k]", or "<value> [k]" when
@@ -426,7 +434,8 @@ def check_citations(
     """
     misses: list[str] = []
     for value in question.values:
-        holds = [_contains(s.text, value) for s in sources]
+        spellings = question.spellings(value)
+        holds = [any(_contains(s.text, f) for f in spellings) for s in sources]
         for k in range(1, len(sources) + 1):
             final = finalize_rag_answer(
                 f"{value} [{k}].", sources, question=question.question
