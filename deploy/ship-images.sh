@@ -58,10 +58,12 @@ build() {
   docker build --platform linux/arm64 -f "$dockerfile" -t "$tag" \
     --label "org.opencontainers.image.revision=$commit" "$@" .
 }
-# Today's date reruns the API image's apt-get upgrade instead of reusing a
-# cached layer, so Debian security fixes published since are included.
-build docker/Dockerfile docusage-api:demo --build-arg "APT_UPGRADE_DATE=$(date -u +%F)"
-build docker/Dockerfile.web docusage-web:demo
+# Today's date reruns both images' package upgrade (apt-get in the API
+# image, apk in the web image) instead of reusing a cached layer, so
+# security fixes published since are included.
+today="$(date -u +%F)"
+build docker/Dockerfile docusage-api:demo --build-arg "APT_UPGRADE_DATE=$today"
+build docker/Dockerfile.web docusage-web:demo --build-arg "APT_UPGRADE_DATE=$today"
 
 log "Save and compress"
 archive="$(mktemp -d)/$ARCHIVE_NAME"

@@ -83,6 +83,27 @@ _STOPWORDS = frozenset(
     could might must shall also
     """.split()
 )
+# Words that say how a document puts something, or join two facts, not
+# what it states: "the petition lists Data Engineer II" is supported by a
+# page reading "Job title: Data Engineer II", which never says "lists".
+# Compared after `_words` normalisation (so "lists" arrives as "list").
+_REPORTING_WORDS = frozenset(
+    """
+    list listed listing show showed shown showing state stated stating
+    give gave given giving say said saying read reading mention mentioned
+    record recorded note noted appear appeared indicate indicated
+    specifie specify specified describe described refer referred call called
+    whereas while however instead respectively both either neither
+    match matche matched matching differ different same
+    mark marked confirm confirmed claim claimed report reported
+    """.split()
+)
+# A token that is a number, date or amount ("03/14/1995", "128000", "15-1243").
+_NUMERIC_RE = re.compile(r"^[$€£]?\d[\d/.:-]*$")
+# Two-letter Roman numerals stay facts: "Data Engineer II" is not the
+# "Senior Data Engineer" of another page.
+_ROMAN_RE = re.compile(r"[ivx]{2}")
+_NUMBER_PARTS_RE = re.compile(r"[/.:-]")
 
 
 @dataclass
@@ -105,14 +126,21 @@ class FinalAnswer:
 
 
 def ground_citations(
-    answer: str, source_texts: list[str], *, question: str
+    answer: str,
+    source_texts: list[str],
+    *,
+    question: str,
+    source_documents: list[str] | None = None,
 ) -> GroundedCitations:
     """
     Re-point each [n] in `answer` to a source whose text states the claim,
     and drop it when none does.
 
     `source_texts[n - 1]` is the page text of the chunk behind [n]. Markers
-    outside that range are left for the answer validator.
+    outside that range are left for the answer validator. When
+    `source_documents[n - 1]` names the document behind [n], a citation only
+    moves to another chunk of the same document: moving "the petition says
+    X [1]" onto the offer letter would show the wrong document as its source.
     """
     question_words = _words(question)
     chunk_words = [_words(text) for text in source_texts]
@@ -124,19 +152,27 @@ def ground_citations(
     last = 0
 
     for group in _GROUP_RE.finditer(answer):
+        original = [int(m) for m in _MARKER_RE.findall(group.group())]
+        run = [chunk_words[m - 1] for m in original if 1 <= m <= len(chunk_words)]
         segment = answer[last : group.start()]
-        facts = _words(_claim(segment)) - question_words
+        facts = _words(_claim(segment)) - question_words - _REPORTING_WORDS
         if not facts:
             # A run on its own line closes the list or paragraph above it.
-            facts = _words(segment) - question_words
+            facts = _words(segment) - question_words - _REPORTING_WORDS
         targets: list[int] = []
-        for n in (int(m) for m in _MARKER_RE.findall(group.group())):
+        for n in original:
             target: int | None = n
             if facts and 1 <= n <= len(chunk_words):
-                if _supports(chunk_words[n - 1], facts):
+                chunk = chunk_words[n - 1]
+                if _supports(chunk, facts) or _supports_jointly(chunk, run, facts):
                     supported.add(n)
                 else:
-                    target = _best_support(chunk_words, facts)
+                    target = _best_support(
+                        chunk_words,
+                        facts,
+                        same_document_as=n,
+                        documents=source_documents,
+                    )
                     if target is None:
                         dropped.add(n)
                     else:
@@ -146,7 +182,6 @@ def ground_citations(
                 targets.append(target)
 
         parts.append(answer[last : group.start()])
-        original = [int(m) for m in _MARKER_RE.findall(group.group())]
         if targets == original:
             parts.append(group.group())
         elif targets:
@@ -183,7 +218,12 @@ def finalize_rag_answer(
     if not _MARKER_RE.search(answer):
         log.info("answer_not_from_documents", preview=answer[:120])
         return FinalAnswer(answer, [], NOT_FROM_DOCUMENTS)
-    grounded = ground_citations(answer, [s.text for s in sources], question=question)
+    grounded = ground_citations(
+        answer,
+        [s.text for s in sources],
+        question=question,
+        source_documents=[s.document_id for s in sources],
+    )
     if grounded.moved or grounded.dropped:
         log.info(
             "citations_grounded",
@@ -191,6 +231,9 @@ def finalize_rag_answer(
             dropped=sorted(grounded.dropped),
         )
     if not _MARKER_RE.search(grounded.answer):
+        # Every citation failed: record what the model wrote, so a wrongly
+        # dropped answer can be told apart from a real "not in the documents".
+        log.info("answer_replaced_by_decline", preview=answer[:200])
         return FinalAnswer(NO_ANSWER_PHRASE, [])
     if grounded.unlinked:
         return FinalAnswer(grounded.answer, sources, PARTS_UNLINKED)
@@ -232,7 +275,7 @@ def _words(text: str) -> set[str]:
         word = word.strip(_EDGE_PUNCTUATION)
         if not any(ch.isalnum() for ch in word):
             continue
-        if word.isalpha() and len(word) <= 2:
+        if word.isalpha() and len(word) <= 2 and not _ROMAN_RE.fullmatch(word):
             continue
         if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
             word = word[:-1]
@@ -242,15 +285,81 @@ def _words(text: str) -> set[str]:
 
 
 def _supports(chunk: set[str], facts: set[str]) -> bool:
+    # Dates, amounts and codes are the facts that matter most and the ones a
+    # page states verbatim: "03/14/1995 (as listed in the H-1B petition
+    # summary)" is supported by a page that reads "Date of birth: 03/14/1995",
+    # though the words naming the document are not on it.
+    # A bare year or a small number is too common to decide on its own, so at
+    # least one of them must be specific (a full date, a code, an amount).
+    if _numbers_on_page(_numbers(facts), chunk):
+        return True
     if len(facts) <= SHORT_CLAIM_WORDS:
         return facts <= chunk
     return len(facts & chunk) >= SUPPORT_SHARE * len(facts)
 
 
-def _best_support(chunks: list[set[str]], facts: set[str]) -> int | None:
-    """The 1-based source whose text covers most of `facts`, if any covers enough."""
+def _supports_jointly(chunk: set[str], run: list[set[str]], facts: set[str]) -> bool:
+    """
+    A claim that compares values from the chunks its run cites ("the
+    petition lists 03/14/1995 and the passport 14/03/1994 [1][2]"): its
+    numbers are on the run's chunks taken together, and this chunk states a
+    specific one.
+    """
+    numbers = _numbers(facts)
+    return (
+        len(run) > 1
+        and any(_is_specific(w) for w in numbers & chunk)
+        and _numbers_on_page(numbers, set().union(*run))
+    )
+
+
+def _numbers_on_page(numbers: set[str], page: set[str]) -> bool:
+    """
+    At least one number is specific, every specific one is on the page, and
+    every other one is on it too or is part of a date or code there ("14
+    March 1995" against "03/14/1995"; a different year is not).
+    """
+    specific = {w for w in numbers if _is_specific(w)}
+    if not specific or not specific <= page:
+        return False
+    parts = {
+        part.lstrip("0")
+        for word in _numbers(page)
+        for part in _NUMBER_PARTS_RE.split(word.lstrip("$€£"))
+    }
+    return all(w in page or w.lstrip("0") in parts for w in numbers - specific)
+
+
+def _numbers(facts: set[str]) -> set[str]:
+    """The numbers, dates, amounts and codes among `facts`."""
+    return {w for w in facts if _NUMERIC_RE.match(w)}
+
+
+def _is_specific(number: str) -> bool:
+    """A full date, a code or an amount; not a bare year or a small count."""
+    return len(number) >= 5 or not number.lstrip("$€£").isdigit()
+
+
+def _best_support(
+    chunks: list[set[str]],
+    facts: set[str],
+    *,
+    same_document_as: int | None = None,
+    documents: list[str] | None = None,
+) -> int | None:
+    """
+    The 1-based source whose text covers most of `facts`, if any covers
+    enough. With `documents`, only chunks of the same document as source
+    `same_document_as` are candidates.
+    """
+    docs = documents or []
+    document = None
+    if same_document_as and 1 <= same_document_as <= len(docs):
+        document = docs[same_document_as - 1]
     best, best_share = None, 0.0
     for n, chunk in enumerate(chunks, 1):
+        if document is not None and n <= len(docs) and docs[n - 1] != document:
+            continue
         share = len(facts & chunk) / len(facts)
         if share > best_share and _supports(chunk, facts):
             best, best_share = n, share

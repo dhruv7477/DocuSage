@@ -137,7 +137,9 @@ answer is simulated: `"<answer> [k]."` for every k, run through the app's
 citation rule (`finalize_rag_answer` in
 `src/services/citation_grounding.py`). Every citation it shows must point
 at a chunk whose page text contains the answer; a heading path never
-counts. This needs no LLM, and catches the bugs found on the live demo: the
+counts. A citation never moves to another document, so a citation to a
+document with no included chunk stating the answer must turn the answer
+into the decline. This needs no LLM, and catches the bugs found on the live demo: the
 prompt shows each chunk's heading path, so a model can cite any chunk
 under the resume's name heading for the name.
 
