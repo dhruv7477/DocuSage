@@ -171,3 +171,21 @@ def test_the_petitions_title_cited_to_the_offer_letter_is_dropped(sources):
         sources, TITLE_QUESTION, f"No. The petition lists Data Engineer II 【{offer}】."
     )
     assert final.answer == NO_ANSWER_PHRASE
+
+
+def test_the_petitions_wage_does_not_support_the_offer_letters_title(sources):
+    # $128,000 is on both pages; "Senior Data Engineer" only on the offer letter.
+    petition = _n(sources, PETITION, "$128,000")
+    offer = _n(sources, OFFER, "$128,000")
+    wrong = _finalize(
+        sources,
+        TITLE_QUESTION,
+        f"The petition lists Senior Data Engineer at $128,000 【{petition}】.",
+    )
+    right = _finalize(
+        sources,
+        TITLE_QUESTION,
+        f"The offer letter lists Senior Data Engineer at $128,000 【{offer}】.",
+    )
+    assert wrong.answer == NO_ANSWER_PHRASE
+    assert list(_cited(right, sources)) == [OFFER]

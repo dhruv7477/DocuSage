@@ -180,6 +180,19 @@ async def test_text_search_never_matches_another_users_text(tenants: Tenants) ->
     assert [ALICE_CANARY in r.payload.text for r in alice_looks] == [True]
 
 
+async def test_text_search_finds_a_question_by_its_words(tenants: Tenants) -> None:
+    # Every word of a question used to be required ("what", "is", ...), so a
+    # natural-language question matched nothing.
+    t = tenants
+    question = "What is Alice's codename?"
+
+    alice_asks = await t.store.text_search(t.w1, question, SearchFilter(t.alice, t.w1))
+    bob_asks = await t.store.text_search(t.w1, question, SearchFilter(t.bob, t.w1))
+
+    assert [ALICE_CANARY in r.payload.text for r in alice_asks] == [True, False]
+    assert bob_asks == []
+
+
 async def test_list_document_chunks_requires_ownership(tenants: Tenants) -> None:
     t = tenants
 

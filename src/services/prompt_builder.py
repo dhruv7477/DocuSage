@@ -55,10 +55,12 @@ Citation format
   - Every factual claim MUST end with one or more bracketed source numbers, e.g. [1], [2][4].
   - The numbers refer to the bracketed sources in CONTEXT. Use them exactly as numbered.
   - If two sources support the same claim, list both: "Form I-9 must be completed within three business days of hire [1][3]."
+  - In a comparison or a list, put each value's own source right after that value; never collect the markers of different claims after the first one: "The contract starts on 1 March [2], while the invoice is dated 5 March [4]."
 
 Grounding rules
   - Do not use outside knowledge.
   - Do not invent facts, figures, dates, or quotes that are not present in CONTEXT.
+  - A document's own statement that values match or are correct (a checklist "Yes", a tick, "verified") is a claim, not evidence. To say whether values agree, compare the values themselves, give each with its source, and say so when one is missing from CONTEXT.
   - If CONTEXT does not contain enough information to answer, reply EXACTLY: "{NO_ANSWER_PHRASE}" and stop.
   - Be concise. Prefer direct answers over restating the question.
 

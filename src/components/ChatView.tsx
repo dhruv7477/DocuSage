@@ -16,7 +16,8 @@ import { useSSE, type StreamWarning } from '@/hooks/useSSE'
 import { useSourcePanel } from '@/store/source-panel'
 import { usePageImage } from '@/hooks/usePageImage'
 import { CitationLens } from './CitationLens'
-import { citedSourceNumbers, highlightChunkId, normalizeCitations, splitCitations } from './citations'
+import { AnswerMarkdown } from './AnswerMarkdown'
+import { citedSourceNumbers, highlightChunkId, normalizeCitations } from './citations'
 import { SourcePanel } from './SourcePanel'
 import { ThinkingStatus } from './ThinkingStatus'
 import { MessagesSkeleton } from './Skeletons'
@@ -28,10 +29,10 @@ function isPdf(filename: string): boolean {
 // ── Typewriter-style streaming cursor ────────────────────────────
 function StreamingContent({ content }: { content: string }) {
   return (
-    <span>
-      {content}
+    <div>
+      <AnswerMarkdown content={content} />
       <span className="inline-block w-0.5 h-3.5 bg-teal ml-0.5 align-middle animate-blink shadow-teal" />
-    </span>
+    </div>
   )
 }
 
@@ -192,13 +193,11 @@ function CitationChip({ n, total, source, query }: { n: number; total: number; s
 // An answer with its [n] markers as chips; markers with no source are dropped.
 function AnswerText({ content, sources, query }: { content: string; sources: CitedSource[]; query?: string }) {
   return (
-    <>
-      {splitCitations(content, sources.length).map((part, i) =>
-        'text' in part
-          ? <span key={i}>{part.text}</span>
-          : <CitationChip key={i} n={part.source} total={sources.length} source={sources[part.source - 1]} query={query} />,
-      )}
-    </>
+    <AnswerMarkdown
+      content={content}
+      sourceCount={sources.length}
+      renderCitation={(n) => <CitationChip n={n} total={sources.length} source={sources[n - 1]} query={query} />}
+    />
   )
 }
 
@@ -343,9 +342,9 @@ function MessageBubble({ msg, userQuery }: { msg: Message; userQuery?: string })
       <div className={clsx('flex-1 min-w-0 max-w-2xl', isUser && 'flex flex-col items-end')}>
         {/* Content */}
         <div className={clsx(
-          'rounded-xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap break-words',
+          'rounded-xl px-4 py-3 text-sm leading-relaxed break-words',
           isUser
-            ? 'bg-plasma/[0.07] border border-plasma/25 text-bright'
+            ? 'whitespace-pre-wrap bg-plasma/[0.07] border border-plasma/25 text-bright'
             : 'hud-panel text-bright'
         )}>
           {isUser ? msg.content : <AnswerText content={msg.content} sources={sources} query={userQuery} />}
@@ -523,10 +522,27 @@ export function ChatView() {
     }
     qc.setQueryData<Message[]>(['messages', activeChatId], (old = []) => [...old, tempMsg])
 
-    sse.start(chatApi.streamUrl(activeChatId, q), () => {
-      qc.invalidateQueries({ queryKey: ['messages', activeChatId] })
-      qc.invalidateQueries({ queryKey: ['chats', activeWorkspaceId] })
+    const chatId = activeChatId
+    sse.start(chatApi.streamUrl(chatId, q), (answer) => {
+      // Put the answer in the cache before clearing the stream, so the
+      // conversation never empties or blinks while it refetches: it is shown
+      // as it was streamed until the server's copy replaces it.
+      qc.setQueryData<Message[]>(['messages', chatId], (old = []) => [
+        ...old,
+        {
+          id: answer.messageId,
+          chat_id: chatId,
+          role: 'assistant',
+          content: answer.content,
+          token_count: null,
+          sources: answer.sources,
+          label: answer.label,
+          created_at: new Date().toISOString(),
+        },
+      ])
       sse.reset()
+      qc.invalidateQueries({ queryKey: ['messages', chatId] })
+      qc.invalidateQueries({ queryKey: ['chats', activeWorkspaceId] })
     })
   }
 
@@ -557,7 +573,7 @@ export function ChatView() {
       >
         {isLoading ? (
           <MessagesSkeleton />
-        ) : messages.filter(m => m.id !== '__temp__').length === 0 && !sse.streaming ? (
+        ) : messages.length === 0 && !sse.streaming ? (
           <EmptyChat onSend={sendMessage} />
         ) : (
           <div className="max-w-3xl mx-auto px-3 sm:px-4 py-6 pt-14 space-y-6">
@@ -573,7 +589,10 @@ export function ChatView() {
                     }
                   }
                 }
-                return <MessageBubble key={msg.id} msg={msg} userQuery={userQuery} />
+                // A conversation only grows, so a row's position is a key that
+                // survives its optimistic copy being replaced by the saved one
+                // (no remount, no replayed animation); a new chat gets new keys.
+                return <MessageBubble key={`${msg.chat_id}:${idx}`} msg={msg} userQuery={userQuery} />
               })
             })()}
 

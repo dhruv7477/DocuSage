@@ -370,6 +370,160 @@ class TestFinalizeRagAnswer:
         assert final.label is None
 
 
+class TestDatesInWords:
+    """
+    A date written in words is the same date as its numeric form on the page:
+    the model wrote "14 March 1994 [3]" for a passport reading "14/03/1994".
+    """
+
+    PASSPORT = (
+        "Date of birth\n\n14/03/1994\n\nDates on this page are in DD/MM/YYYY format."
+    )
+    PETITION = "| Date of birth | 03/14/1995 |"
+    QUESTION = "Does the date of birth on the passport match the petition?"
+
+    def _dropped(self, claim: str, page: str) -> set[int]:
+        return ground_citations(claim, [page], question=self.QUESTION).dropped
+
+    def test_day_month_year_in_words_matches_the_numeric_date(self):
+        claim = "The passport lists the date of birth as 14 March 1994 [1]."
+        assert self._dropped(claim, self.PASSPORT) == set()
+
+    def test_month_day_year_in_words_matches_the_numeric_date(self):
+        assert (
+            self._dropped("The petition gives March 14, 1995 [1].", self.PETITION)
+            == set()
+        )
+
+    def test_a_different_year_in_words_does_not_match(self):
+        assert self._dropped(
+            "The passport gives 14 March 1995 [1].", self.PASSPORT
+        ) == {1}
+
+    def test_an_ambiguous_numeric_date_matches_either_reading(self):
+        page = "Signed on 03/04/2020."
+        assert self._dropped("Signed on 4 March 2020 [1].", page) == set()
+        assert self._dropped("Signed on 3 April 2020 [1].", page) == set()
+        assert self._dropped("Signed on 5 March 2020 [1].", page) == {1}
+
+
+class TestGroupedMarkers:
+    """
+    A model comparing two documents may put both markers after the first
+    value ("Data Engineer II [8] [6], while the offer letter specifies Senior
+    Data Engineer."). Each marker belongs with the claim its page states.
+    """
+
+    PETITION = (
+        "Part B. Position\n\nJob title\n\nData Engineer II\n\nSOC code\n\n15-1243"
+    )
+    OFFER = "Job title\n\nSenior Data Engineer\n\nStart date\n\n1 October 2027"
+    QUESTION = "Does the job title on the petition match the offer letter?"
+
+    def _finalize(self, answer: str):
+        sources = [
+            _source(1, self.PETITION, "petition"),
+            _source(2, self.OFFER, "offer-letter"),
+        ]
+        return finalize_rag_answer(answer, sources, question=self.QUESTION)
+
+    def test_a_marker_moves_to_the_later_claim_its_page_states(self):
+        final = self._finalize(
+            "No. The petition lists the position as **Data Engineer II** [1] [2], "
+            "while the offer letter specifies the role as **Senior Data Engineer**."
+        )
+        assert final.answer == (
+            "No. The petition lists the position as **Data Engineer II** [1], "
+            "while the offer letter specifies the role as **Senior Data Engineer** [2]."
+        )
+        assert final.label is None
+
+    def test_markers_already_on_their_own_claims_stay(self):
+        answer = (
+            "No. The petition lists **Data Engineer II** [1], while the offer "
+            "letter lists **Senior Data Engineer** [2]."
+        )
+        assert self._finalize(answer).answer == answer
+
+    def test_a_grouped_marker_whose_page_states_neither_claim_is_dropped(self):
+        final = self._finalize(
+            "No. The petition lists Data Engineer II [1] [2], while the offer "
+            "letter lists a Principal Engineer."
+        )
+        assert final.answer == (
+            "No. The petition lists Data Engineer II [1], while the offer letter "
+            "lists a Principal Engineer."
+        )
+
+    def test_a_grouped_marker_moves_to_the_next_bullet(self):
+        final = self._finalize(
+            "No:\n- Petition: Data Engineer II [1] [2]\n- Offer letter: Senior Data Engineer"
+        )
+        assert final.answer == (
+            "No:\n- Petition: Data Engineer II [1]\n- Offer letter: Senior Data Engineer [2]"
+        )
+        assert final.label is None
+
+
+class TestNamesBesideNumbers:
+    """
+    A specific number on the page supports its claim even when the words
+    naming the document are not there, but not when the claim states a name
+    or title the page contradicts: the wage matches, the title does not.
+    """
+
+    PETITION = "| Job title | Data Engineer II |\n| Offered wage | $128,000 per year |"
+    OFFER = "| Job title | Senior Data Engineer |\n| Base salary | $128,000 per year |"
+    BENEFICIARY = "| Family name | KULKARNI |\n| Given name | AARAV |\n| Date of birth | 03/14/1995 |"
+    QUESTION = "What does the petition say?"
+
+    def _dropped(self, claim: str, page: str, name: str = "petition.pdf") -> set[int]:
+        g = ground_citations(claim, [page], question=self.QUESTION, source_names=[name])
+        return g.dropped
+
+    def test_a_title_the_page_does_not_state_fails_despite_the_wage(self):
+        claim = "The petition lists Senior Data Engineer at $128,000 [1]."
+        assert self._dropped(claim, self.PETITION) == {1}
+
+    def test_the_title_the_page_states_passes_with_the_wage(self):
+        claim = "The offer letter lists Senior Data Engineer at $128,000 [1]."
+        assert self._dropped(claim, self.OFFER, "offer-letter.pdf") == set()
+        claim = "The petition lists Data Engineer II at $128,000 [1]."
+        assert self._dropped(claim, self.PETITION) == set()
+
+    def test_a_name_the_page_does_not_state_fails_despite_the_date(self):
+        claim = "Rosalind Kettleborne was born on 03/14/1995 [1]."
+        assert self._dropped(claim, self.BENEFICIARY) == {1}
+        claim = "Aarav Kulkarni was born on 03/14/1995 [1]."
+        assert self._dropped(claim, self.BENEFICIARY) == set()
+
+    def test_words_naming_the_document_and_months_are_not_names(self):
+        page = self.BENEFICIARY
+        name = "03_H-1B_Petition_Summary.pdf"
+        for claim in (
+            "03/14/1995 (as listed in the H-1B Petition Summary) [1].",
+            "Born on 03/14/1995, that is 14 March 1995 [1].",
+        ):
+            assert self._dropped(claim, page, name) == set(), claim
+
+    def test_a_comparison_run_checks_names_on_its_chunks_together(self):
+        sources = [
+            self.BENEFICIARY,
+            "| Surname | KULKARNI |\n| Date of birth | 14/03/1994 |",
+        ]
+        names = ["petition.pdf", "passport.pdf"]
+        same = "Aarav Kulkarni: 03/14/1995 on the petition, 14/03/1994 on the passport [1][2]."
+        other = "Rosalind Kettleborne: 03/14/1995 on the petition, 14/03/1994 on the passport [1][2]."
+        q = "Does the date of birth match?"
+        assert (
+            ground_citations(same, sources, question=q, source_names=names).dropped
+            == set()
+        )
+        assert ground_citations(
+            other, sources, question=q, source_names=names
+        ).dropped == {1, 2}
+
+
 class TestDocuments:
     """A citation that fails is never moved onto another document."""
 

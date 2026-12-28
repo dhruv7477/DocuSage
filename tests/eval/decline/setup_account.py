@@ -7,9 +7,10 @@ worker exactly as it does for a visitor:
 
 1. register the account (an existing account is reused),
 2. create a workspace for each synthetic resume ("Decline eval: resume"
-   and "Decline eval: resume 2") and upload the resume into it,
-3. wait until the resumes and the account's "Sample documents" copies of
-   the I-9 and NIST samples are all completed.
+   and "Decline eval: resume 2") and one for the three fictional H-1B files
+   ("Decline eval: H-1B"), and upload them,
+3. wait until those and the account's "Sample documents" copies of the
+   I-9 and NIST samples are all completed.
 
 Usage (host Python with httpx). Caddy signs https://localhost with its own
 local CA; point E2E_CA_CERT at its root certificate (see README.md):
@@ -32,10 +33,13 @@ from pathlib import Path
 import httpx
 
 HERE = Path(__file__).resolve().parent
-# Each synthetic resume in a workspace of its own.
-RESUMES = {
-    "Decline eval: resume": HERE / "resume_talia_brennerholt.pdf",
-    "Decline eval: resume 2": HERE / "resume_rosalind_kettleborne.pdf",
+H1B = HERE.parent.parent / "integration" / "fixtures" / "h1b"
+# The files of each eval workspace: a synthetic resume each, and the three
+# fictional H-1B files (passport page, offer letter, petition summary).
+WORKSPACE_FILES = {
+    "Decline eval: resume": [HERE / "resume_talia_brennerholt.pdf"],
+    "Decline eval: resume 2": [HERE / "resume_rosalind_kettleborne.pdf"],
+    "Decline eval: H-1B": sorted(H1B.glob("*_SAMPLE.pdf")),
 }
 SAMPLES_WORKSPACE = "Sample documents"
 EXPECTED_SAMPLE_COUNT = 2
@@ -76,15 +80,17 @@ def _documents(client: httpx.Client, workspace_id: str) -> list[dict]:
     return response.json()["documents"]
 
 
-def _ensure_resume(client: httpx.Client, workspace: str, pdf: Path) -> str:
-    """Create a resume workspace and upload its PDF unless already there."""
+def _ensure_files(client: httpx.Client, workspace: str, pdfs: list[Path]) -> str:
+    """Create an eval workspace and upload each PDF not already there."""
     workspace_id = _workspaces(client).get(workspace)
     if workspace_id is None:
         created = client.post("/workspaces", json={"name": workspace})
         created.raise_for_status()
         workspace_id = created.json()["id"]
     names = {d["original_filename"] for d in _documents(client, workspace_id)}
-    if pdf.name not in names:
+    for pdf in pdfs:
+        if pdf.name in names:
+            continue
         with pdf.open("rb") as fh:
             upload = client.post(
                 "/documents/upload",
@@ -97,7 +103,7 @@ def _ensure_resume(client: httpx.Client, workspace: str, pdf: Path) -> str:
 
 def _wait_until_ready(client: httpx.Client, deadline: float) -> dict[str, str]:
     """Poll until every eval workspace holds only completed documents."""
-    expected = {name: 1 for name in RESUMES} | {
+    expected = {name: len(pdfs) for name, pdfs in WORKSPACE_FILES.items()} | {
         SAMPLES_WORKSPACE: EXPECTED_SAMPLE_COUNT
     }
     while True:
@@ -135,8 +141,8 @@ def main() -> int:
     with httpx.Client(base_url=base, verify=tls, timeout=60.0) as client:
         token = _login(client, args.email, password)
         client.headers["Authorization"] = f"Bearer {token}"
-        for workspace, pdf in RESUMES.items():
-            _ensure_resume(client, workspace, pdf)
+        for workspace, pdfs in WORKSPACE_FILES.items():
+            _ensure_files(client, workspace, pdfs)
         ready = _wait_until_ready(client, time.monotonic() + args.timeout)
     for name, workspace_id in ready.items():
         print(f"{name}: {workspace_id}")

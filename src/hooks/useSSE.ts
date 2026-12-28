@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from 'react'
 import { fetchEventSource } from '@microsoft/fetch-event-source'
-import type { CitedSource } from '@/api'
+import type { AnswerLabel, CitedSource } from '@/api'
 
 export type WarningCode =
   | 'low_confidence'
@@ -37,8 +37,16 @@ interface StreamState {
   notice: string | null
 }
 
+/** What a finished stream saved: the answer as shown, and its message id. */
+export interface FinishedAnswer {
+  messageId: string
+  content: string
+  sources: CitedSource[]
+  label: AnswerLabel | null
+}
+
 interface UseSSEReturn extends StreamState {
-  start: (url: string, onDone?: (messageId: string) => void) => void
+  start: (url: string, onDone?: (answer: FinishedAnswer) => void) => void
   reset: () => void
   dismissError: () => void
   dismissNotice: () => void
@@ -103,10 +111,13 @@ export function useSSE(): UseSSEReturn {
     setState((s) => ({ ...s, notice: null }))
   }, [])
 
-  const start = useCallback((url: string, onDone?: (id: string) => void) => {
+  const start = useCallback((url: string, onDone?: (answer: FinishedAnswer) => void) => {
     abortRef.current?.abort()
     const ctrl = new AbortController()
     abortRef.current = ctrl
+    // The answer as it stands, for `onDone`: the caller puts it in the
+    // message cache before clearing this stream, so it never leaves the screen.
+    const answer = { content: '', sources: [] as CitedSource[], label: null as AnswerLabel | null }
 
     setState({ ...initialState, streaming: true, startedAt: Date.now() })
 
@@ -160,13 +171,17 @@ export function useSSE(): UseSSEReturn {
               setState((s) => ({ ...s, intent: event.intent ?? null }))
               break
             case 'token':
+              answer.content += event.content
               setState((s) => ({ ...s, content: s.content + event.content }))
               break
             case 'answer_final':
               // Validator corrected the answer — replace wholesale.
+              answer.content = event.content ?? answer.content
               setState((s) => ({ ...s, content: event.content ?? s.content }))
               break
             case 'sources':
+              answer.sources = event.sources ?? []
+              answer.label = event.label ?? null
               setState((s) => ({ ...s, sources: event.sources }))
               break
             case 'warning':
@@ -181,7 +196,7 @@ export function useSSE(): UseSSEReturn {
             case 'done':
               setState((s) => ({ ...s, streaming: false, stage: null }))
               ctrl.abort()
-              onDone?.(event.message_id)
+              onDone?.({ messageId: event.message_id, ...answer })
               break
             case 'error':
               setState((s) => ({

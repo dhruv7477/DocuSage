@@ -104,6 +104,47 @@ _NUMERIC_RE = re.compile(r"^[$€£]?\d[\d/.:-]*$")
 # "Senior Data Engineer" of another page.
 _ROMAN_RE = re.compile(r"[ivx]{2}")
 _NUMBER_PARTS_RE = re.compile(r"[/.:-]")
+# Months restate a date whose numbers are checked on their own.
+_MONTHS = frozenset(
+    """
+    january february march april may june july august september october
+    november december jan feb mar apr jun jul aug sep sept oct nov dec
+    """.split()
+)
+_FILE_NAME_SEPARATORS_RE = re.compile(r"[_.]+")
+# Dates in the forms answers and pages use, read to a canonical YYYY-MM-DD
+# word, so "14 March 1994" in an answer matches "14/03/1994" on a page.
+_MONTH_NUMBERS = {
+    name: number
+    for number, names in enumerate(
+        (
+            ("january", "jan"),
+            ("february", "feb"),
+            ("march", "mar"),
+            ("april", "apr"),
+            ("may",),
+            ("june", "jun"),
+            ("july", "jul"),
+            ("august", "aug"),
+            ("september", "sep", "sept"),
+            ("october", "oct"),
+            ("november", "nov"),
+            ("december", "dec"),
+        ),
+        1,
+    )
+    for name in names
+}
+_MONTH = "|".join(sorted(_MONTH_NUMBERS, key=len, reverse=True))
+_NUMERIC_DATE_RE = re.compile(r"\b(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})\b")
+_ISO_DATE_RE = re.compile(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b")
+_DAY_MONTH_RE = re.compile(
+    rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+({_MONTH})\.?,?\s+(\d{{4}})\b"
+)
+_MONTH_DAY_RE = re.compile(
+    rf"\b({_MONTH})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?,?\s+(\d{{4}})\b"
+)
+_RUN_END = (",", ";", ":", ".", "!", "?")
 
 
 @dataclass
@@ -114,6 +155,9 @@ class GroundedCitations:
     moved: dict[int, int] = field(default_factory=dict)  # source n -> source m
     dropped: set[int] = field(default_factory=set)  # cited, never supported
     unlinked: int = 0  # claims that had citations and lost all of them
+    # Sources whose marker moved to a later claim of the same sentence or
+    # list, the one their page states.
+    placed: set[int] = field(default_factory=set)
 
 
 @dataclass(frozen=True)
@@ -131,6 +175,7 @@ def ground_citations(
     *,
     question: str,
     source_documents: list[str] | None = None,
+    source_names: list[str] | None = None,
 ) -> GroundedCitations:
     """
     Re-point each [n] in `answer` to a source whose text states the claim,
@@ -141,35 +186,70 @@ def ground_citations(
     `source_documents[n - 1]` names the document behind [n], a citation only
     moves to another chunk of the same document: moving "the petition says
     X [1]" onto the offer letter would show the wrong document as its source.
+    `source_names[n - 1]`, the file name behind [n], keeps the words that name
+    that document from counting as a name the page must state.
+
+    A model comparing documents may put every marker after the first value
+    ("Data Engineer II [1] [2], while the offer letter specifies Senior Data
+    Engineer."). A marker whose page does not state its own claim but states
+    the next uncited one, up to the next sentence end, line or marker, is
+    placed at the end of that claim instead.
     """
     question_words = _words(question)
     chunk_words = [_words(text) for text in source_texts]
+    name_words = [_file_name_words(name) for name in source_names or []]
     moved: dict[int, int] = {}
     supported: set[int] = set()
     dropped: set[int] = set()
+    placed: set[int] = set()
     unlinked = 0
     parts: list[str] = []
     last = 0
+    groups = list(_GROUP_RE.finditer(answer))
+    # Markers placed after a later claim: position in `answer` -> sources.
+    insertions: dict[int, list[int]] = {}
 
-    for group in _GROUP_RE.finditer(answer):
+    for i, group in enumerate(groups):
         original = [int(m) for m in _MARKER_RE.findall(group.group())]
         run = [chunk_words[m - 1] for m in original if 1 <= m <= len(chunk_words)]
         segment = answer[last : group.start()]
-        facts = _words(_claim(segment)) - question_words - _REPORTING_WORDS
+        claim = _claim(segment)
+        facts = _words(claim) - question_words - _REPORTING_WORDS
         if not facts:
             # A run on its own line closes the list or paragraph above it.
-            facts = _words(segment) - question_words - _REPORTING_WORDS
+            claim = segment
+            facts = _words(claim) - question_words - _REPORTING_WORDS
+        names = _named(claim) - question_words - _REPORTING_WORDS
+        next_start = groups[i + 1].start() if i + 1 < len(groups) else len(answer)
+        tail = _uncited_tail(answer, group.end(), next_start)
+        if tail is not None:
+            tail_text = answer[tail[0] : tail[1]]
+            tail_facts = _words(tail_text) - question_words - _REPORTING_WORDS
+            tail_names = _named(tail_text) - question_words - _REPORTING_WORDS
         targets: list[int] = []
         for n in original:
             target: int | None = n
             if facts and 1 <= n <= len(chunk_words):
                 chunk = chunk_words[n - 1]
-                if _supports(chunk, facts) or _supports_jointly(chunk, run, facts):
+                document_words = name_words[n - 1] if n <= len(name_words) else set()
+                own = names - document_words
+                if _supports(chunk, facts, own) or _supports_jointly(
+                    chunk, run, facts, own
+                ):
                     supported.add(n)
+                elif tail is not None and _states(
+                    chunk, tail_facts, tail_names - document_words
+                ):
+                    at = insertions.setdefault(tail[1], [])
+                    if n not in at:
+                        at.append(n)
+                    placed.add(n)
+                    target = None
                 else:
                     target = _best_support(
                         chunk_words,
                         facts,
+                        own,
                         same_document_as=n,
                         documents=source_documents,
                     )
@@ -181,7 +261,7 @@ def ground_citations(
             if target is not None and target not in targets:
                 targets.append(target)
 
-        parts.append(answer[last : group.start()])
+        parts.append(_with_insertions(answer, last, group.start(), insertions))
         if targets == original:
             parts.append(group.group())
         elif targets:
@@ -191,10 +271,49 @@ def ground_citations(
             unlinked += 1
         last = group.end()
 
-    parts.append(answer[last:])
+    parts.append(_with_insertions(answer, last, len(answer), insertions))
     return GroundedCitations(
-        answer="".join(parts), moved=moved, dropped=dropped, unlinked=unlinked
+        answer="".join(parts),
+        moved=moved,
+        dropped=dropped,
+        unlinked=unlinked,
+        placed=placed,
     )
+
+
+def _uncited_tail(answer: str, start: int, end: int) -> tuple[int, int] | None:
+    """
+    The claim right after a run of markers, as (start, end) in `answer`, when
+    no marker follows it: it ends at a sentence end or a line break before
+    the next run, or at the end of the answer. The end excludes the closing
+    punctuation, so a marker goes before it.
+    """
+    content = re.search(r"[^\W_]", answer[start:end])
+    if content is None:
+        return None
+    first = start + content.start()
+    boundary = _CLAIM_START_RE.search(answer, first, end)
+    if boundary is not None:
+        stop = boundary.start()
+    elif end == len(answer):
+        stop = end
+    else:
+        return None  # it runs into the next run of markers: that run cites it
+    while stop > first and answer[stop - 1] in " \t.,;:!?":
+        stop -= 1
+    return first, stop
+
+
+def _with_insertions(
+    answer: str, start: int, end: int, insertions: dict[int, list[int]]
+) -> str:
+    """`answer[start:end]` with the placed markers written in."""
+    out: list[str] = []
+    for at in sorted(p for p in insertions if start <= p <= end):
+        out.append(answer[start:at] + " " + "".join(f"[{n}]" for n in insertions[at]))
+        start = at
+    out.append(answer[start:end])
+    return "".join(out)
 
 
 def finalize_rag_answer(
@@ -223,12 +342,14 @@ def finalize_rag_answer(
         [s.text for s in sources],
         question=question,
         source_documents=[s.document_id for s in sources],
+        source_names=[s.source_filename for s in sources],
     )
-    if grounded.moved or grounded.dropped:
+    if grounded.moved or grounded.dropped or grounded.placed:
         log.info(
             "citations_grounded",
             moved=grounded.moved,
             dropped=sorted(grounded.dropped),
+            placed=sorted(grounded.placed),
         )
     if not _MARKER_RE.search(grounded.answer):
         # Every citation failed: record what the model wrote, so a wrongly
@@ -281,36 +402,112 @@ def _words(text: str) -> set[str]:
             word = word[:-1]
         if word not in _STOPWORDS:
             words.add(word)
-    return words
+    return words | _dates(text)
 
 
-def _supports(chunk: set[str], facts: set[str]) -> bool:
+def _dates(text: str) -> set[str]:
+    """
+    Every date in `text` as a YYYY-MM-DD word. A numeric date whose day and
+    month could be either way round ("03/04/2020") gives both readings.
+    """
+    lowered = _normalise(text).lower()
+    found: set[str] = set()
+
+    def add(year: str, month: int, day: int) -> None:
+        if 1 <= month <= 12 and 1 <= day <= 31:
+            found.add(f"{year}-{month:02d}-{day:02d}")
+
+    for a, b, year in _NUMERIC_DATE_RE.findall(lowered):
+        add(year, int(a), int(b))  # month first (03/14/1995)
+        add(year, int(b), int(a))  # day first (14/03/1994)
+    for year, month, day in _ISO_DATE_RE.findall(lowered):
+        add(year, int(month), int(day))
+    for day, month, year in _DAY_MONTH_RE.findall(lowered):
+        add(year, _MONTH_NUMBERS[month], int(day))
+    for month, day, year in _MONTH_DAY_RE.findall(lowered):
+        add(year, _MONTH_NUMBERS[month], int(day))
+    return found
+
+
+def _supports(chunk: set[str], facts: set[str], names: set[str] | None = None) -> bool:
     # Dates, amounts and codes are the facts that matter most and the ones a
     # page states verbatim: "03/14/1995 (as listed in the H-1B petition
     # summary)" is supported by a page that reads "Date of birth: 03/14/1995",
     # though the words naming the document are not on it.
     # A bare year or a small number is too common to decide on its own, so at
     # least one of them must be specific (a full date, a code, an amount).
-    if _numbers_on_page(_numbers(facts), chunk):
+    numbers = _numbers(facts)
+    # A claim about such a value holds only where the names and titles it
+    # states are on the page too, whichever rule would accept it: the
+    # petition's $128,000 does not support "Senior Data Engineer at $128,000".
+    if any(_is_specific(w) for w in numbers) and not (names or set()) <= chunk:
+        return False
+    if _numbers_on_page(numbers, chunk):
         return True
     if len(facts) <= SHORT_CLAIM_WORDS:
         return facts <= chunk
     return len(facts & chunk) >= SUPPORT_SHARE * len(facts)
 
 
-def _supports_jointly(chunk: set[str], run: list[set[str]], facts: set[str]) -> bool:
+def _states(chunk: set[str], facts: set[str], names: set[str]) -> bool:
+    """The page states the claim, with every name and title it gives."""
+    return bool(facts) and names <= chunk and _supports(chunk, facts, names)
+
+
+def _supports_jointly(
+    chunk: set[str], run: list[set[str]], facts: set[str], names: set[str]
+) -> bool:
     """
     A claim that compares values from the chunks its run cites ("the
     petition lists 03/14/1995 and the passport 14/03/1994 [1][2]"): its
-    numbers are on the run's chunks taken together, and this chunk states a
-    specific one.
+    numbers and names are on the run's chunks taken together, and this chunk
+    states a specific number.
     """
     numbers = _numbers(facts)
+    together = set().union(*run) if run else set()
     return (
         len(run) > 1
         and any(_is_specific(w) for w in numbers & chunk)
-        and _numbers_on_page(numbers, set().union(*run))
+        and _numbers_on_page(numbers, together)
+        and names <= together
     )
+
+
+def _named(claim: str) -> set[str]:
+    """
+    The words of the names and titles a claim states: runs of capitalised
+    words ("Senior Data Engineer", "Aarav Kulkarni"), except a lone one that
+    opens the claim ("Born on ..."). Codes with digits ("H-1B") and months
+    are left out: numbers are checked on their own.
+    """
+    runs: list[tuple[list[str], bool]] = []
+    run: list[str] = []
+    opens = False
+    position = 0
+    for raw in claim.split():
+        token = raw.strip(_EDGE_PUNCTUATION)
+        if not any(ch.isalnum() for ch in token):
+            continue
+        if token[:1].isupper() and not any(ch.isdigit() for ch in token):
+            if not run:
+                opens = position == 0
+            run.append(token)
+        elif run:
+            runs.append((run, opens))
+            run = []
+        position += 1
+        if run and raw.rstrip("*_)\"'”’").endswith(_RUN_END):
+            runs.append((run, opens))
+            run = []
+    if run:
+        runs.append((run, opens))
+    named = " ".join(" ".join(r) for r, first in runs if len(r) > 1 or not first)
+    return _words(named) - _MONTHS
+
+
+def _file_name_words(name: str) -> set[str]:
+    """The words of a file name: "03_H-1B_petition.pdf" gives h-1b and petition."""
+    return _words(_FILE_NAME_SEPARATORS_RE.sub(" ", name))
 
 
 def _numbers_on_page(numbers: set[str], page: set[str]) -> bool:
@@ -343,6 +540,7 @@ def _is_specific(number: str) -> bool:
 def _best_support(
     chunks: list[set[str]],
     facts: set[str],
+    names: set[str] | None = None,
     *,
     same_document_as: int | None = None,
     documents: list[str] | None = None,
@@ -361,6 +559,6 @@ def _best_support(
         if document is not None and n <= len(docs) and docs[n - 1] != document:
             continue
         share = len(facts & chunk) / len(facts)
-        if share > best_share and _supports(chunk, facts):
+        if share > best_share and _supports(chunk, facts, names):
             best, best_share = n, share
     return best
