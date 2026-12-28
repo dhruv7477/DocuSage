@@ -39,8 +39,11 @@ from src.vector_store.base import (
     SearchResult,
     VectorPayload,
 )
+from src.vector_store.text_match import query_terms, rank_by_terms
 
 log = get_logger(__name__)
+# Matches fetched for ranking: `scroll` returns them in ID order.
+TEXT_SEARCH_POOL = 200
 
 # Points per upsert request. Qdrant keeps the memory it used to take in a
 # request: five 1,000-point documents left it at 213 MB sent whole and at
@@ -314,30 +317,33 @@ class QdrantVectorStore(BaseVectorStore):
         """
         Lexical retrieval over the full-text payload index on `text`.
 
-        Returns results whose payload `text` matches `query` per
-        Qdrant's WORD tokenizer. Used by the Phase 3 hybrid pipeline as
-        the sparse half — runs in parallel with `search()` and the two
-        result lists are fused with Reciprocal Rank Fusion.
+        Matches the chunks that hold any word of `query` worth matching
+        (`text_match.query_terms`), within the mandatory isolation filter,
+        and ranks them by the rarity of the words each holds
+        (`text_match.rank_by_terms`). Used by the hybrid pipeline as the
+        sparse half; its list is fused with the dense one by Reciprocal
+        Rank Fusion.
         """
         name = self._collection_name(workspace_id)
-
-        must_conditions = self._isolation_must(search_filter)
-        # Add the text MatchText against the indexed `text` field.
-        must_conditions.append(
-            qmodels.FieldCondition(
-                key="text",
-                match=qmodels.MatchText(text=query),
-            )
+        terms = query_terms(query)
+        if not terms:
+            return []
+        qfilter = qmodels.Filter(
+            must=self._isolation_must(search_filter),
+            # At least one term; each MatchText is one word, so it matches.
+            should=[
+                qmodels.FieldCondition(key="text", match=qmodels.MatchText(text=term))
+                for term in terms
+            ],
         )
-        qfilter = qmodels.Filter(must=must_conditions)
 
         try:
-            # `scroll` with the FT condition gives us up to `limit`
-            # matching points; ranking is by Qdrant's text relevance.
+            # `scroll` returns matches in ID order, not by relevance, so a
+            # pool larger than top_k is fetched and ranked here.
             points, _next = await self._client.scroll(
                 collection_name=name,
                 scroll_filter=qfilter,
-                limit=top_k,
+                limit=max(top_k, TEXT_SEARCH_POOL),
                 with_payload=True,
                 with_vectors=False,
             )
@@ -347,16 +353,19 @@ class QdrantVectorStore(BaseVectorStore):
                 detail=str(exc),
             ) from exc
 
-        # Synthesize a deterministic descending score so callers that
-        # rank by score still see a useful order. RRF only cares about
-        # rank, not absolute score, so this is fine.
-        results: list[SearchResult] = []
-        for rank, point in enumerate(points):
-            results.append(_point_to_result(point, score=1.0 / (rank + 1)))
+        ranked = rank_by_terms(
+            [(p.payload or {}).get("text", "") for p in points], terms
+        )
+        results = [
+            _point_to_result(points[i], score=round(score, 4))
+            for i, score in ranked[:top_k]
+        ]
         log.debug(
             "text_search",
             collection=name,
             user_id=search_filter.user_id,
+            terms=len(terms),
+            matched=len(points),
             results=len(results),
         )
         return results
