@@ -522,10 +522,27 @@ export function ChatView() {
     }
     qc.setQueryData<Message[]>(['messages', activeChatId], (old = []) => [...old, tempMsg])
 
-    sse.start(chatApi.streamUrl(activeChatId, q), () => {
-      qc.invalidateQueries({ queryKey: ['messages', activeChatId] })
-      qc.invalidateQueries({ queryKey: ['chats', activeWorkspaceId] })
+    const chatId = activeChatId
+    sse.start(chatApi.streamUrl(chatId, q), (answer) => {
+      // Put the answer in the cache before clearing the stream, so the
+      // conversation never empties or blinks while it refetches: it is shown
+      // as it was streamed until the server's copy replaces it.
+      qc.setQueryData<Message[]>(['messages', chatId], (old = []) => [
+        ...old,
+        {
+          id: answer.messageId,
+          chat_id: chatId,
+          role: 'assistant',
+          content: answer.content,
+          token_count: null,
+          sources: answer.sources,
+          label: answer.label,
+          created_at: new Date().toISOString(),
+        },
+      ])
       sse.reset()
+      qc.invalidateQueries({ queryKey: ['messages', chatId] })
+      qc.invalidateQueries({ queryKey: ['chats', activeWorkspaceId] })
     })
   }
 
@@ -556,7 +573,7 @@ export function ChatView() {
       >
         {isLoading ? (
           <MessagesSkeleton />
-        ) : messages.filter(m => m.id !== '__temp__').length === 0 && !sse.streaming ? (
+        ) : messages.length === 0 && !sse.streaming ? (
           <EmptyChat onSend={sendMessage} />
         ) : (
           <div className="max-w-3xl mx-auto px-3 sm:px-4 py-6 pt-14 space-y-6">
@@ -572,7 +589,10 @@ export function ChatView() {
                     }
                   }
                 }
-                return <MessageBubble key={msg.id} msg={msg} userQuery={userQuery} />
+                // A conversation only grows, so a row's position is a key that
+                // survives its optimistic copy being replaced by the saved one
+                // (no remount, no replayed animation); a new chat gets new keys.
+                return <MessageBubble key={`${msg.chat_id}:${idx}`} msg={msg} userQuery={userQuery} />
               })
             })()}
 

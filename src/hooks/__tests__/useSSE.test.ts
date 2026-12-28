@@ -3,7 +3,7 @@
  *
  * The backend contract (src/api/v1/chat.py _sse_generator):
  *   thinking{stage} · route{intent} · token{content} · answer_final{content}
- *   · warning{code,message} · sources{sources} · done{message_id} · error{message}
+ *   · warning{code,message} · sources{sources,label} · done{message_id} · error{message}
  *
  * fetchEventSource is mocked; we drive the hook by invoking the captured
  * onmessage callback with synthetic events.
@@ -18,7 +18,7 @@ vi.mock('@microsoft/fetch-event-source', () => ({
   fetchEventSource: (...args: unknown[]) => fetchEventSourceMock(...args),
 }))
 
-import { useSSE } from '@/hooks/useSSE'
+import { useSSE, type FinishedAnswer } from '@/hooks/useSSE'
 
 type SSEOptions = {
   onmessage: (e: { data: string }) => void
@@ -27,7 +27,7 @@ type SSEOptions = {
   headers: Record<string, string>
 }
 
-function startStream(onDone?: (id: string) => void) {
+function startStream(onDone?: (answer: FinishedAnswer) => void) {
   const { result } = renderHook(() => useSSE())
   let captured: SSEOptions | null = null
   fetchEventSourceMock.mockImplementation((_url: string, opts: SSEOptions) => {
@@ -115,14 +115,22 @@ describe('useSSE event contract', () => {
     ])
   })
 
-  it('done stops streaming, clears stage, and reports the message id', () => {
+  it('done stops streaming, clears stage, and reports the finished answer', () => {
     const onDone = vi.fn()
     const { result, send } = startStream(onDone)
-    send({ type: 'token', content: 'Hi' })
+    const source = { document_id: 'd', source: 'petition.pdf', page: 1, score: 0.5 }
+    send({ type: 'token', content: 'Hi [1]' })
+    send({ type: 'answer_final', content: 'Hi [1].' })
+    send({ type: 'sources', sources: [source], label: 'parts_unlinked' })
     send({ type: 'done', message_id: 'msg-42' })
     expect(result.current.streaming).toBe(false)
     expect(result.current.stage).toBeNull()
-    expect(onDone).toHaveBeenCalledWith('msg-42')
+    expect(onDone).toHaveBeenCalledWith({
+      messageId: 'msg-42',
+      content: 'Hi [1].',
+      sources: [source],
+      label: 'parts_unlinked',
+    })
   })
 
   it('error event surfaces the message and stops streaming', () => {
