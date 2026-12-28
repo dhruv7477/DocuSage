@@ -317,6 +317,71 @@ class TestSemanticChunker:
         assert chunks[0].char_end == 130
 
 
+class TestOverlapOnlyChunks:
+    """
+    The overlap carried from one chunk into the next is never a chunk of its
+    own: a table, a heading or the end of the document after it used to
+    emit one, with char_start == char_end, repeating text already indexed.
+    """
+
+    @staticmethod
+    def _table(text: str, char_start: int) -> ParsedBlock:
+        return ParsedBlock(
+            text=text,
+            block_type="table",
+            heading_path=[],
+            page_number=1,
+            char_start=char_start,
+            char_end=char_start + len(text),
+        )
+
+    @staticmethod
+    def _assert_no_overlap_only(chunks: list[TextChunk]) -> None:
+        assert all(c.char_start < c.char_end for c in chunks)
+        texts = [c.text for c in chunks]
+        assert len(texts) == len(set(texts))
+
+    def test_a_table_after_text_leaves_no_overlap_chunk(self):
+        chunker = SemanticChunker(chunk_tokens=40, overlap_tokens=10)
+        rows = "| Job title | Data Engineer II |\n| --- | --- |"
+        doc = ParsedDocument(
+            filename="petition.pdf",
+            blocks=[
+                _para("Part B lists the position. " * 4, char_start=0),
+                _para("The wage and the worksite follow. " * 4, char_start=120),
+                self._table(rows, char_start=300),
+            ],
+            total_pages=1,
+        )
+        chunks = chunker.chunk_document(doc)
+        self._assert_no_overlap_only(chunks)
+        assert chunks[-1].text == rows
+
+    def test_text_between_two_tables_still_carries_its_overlap(self):
+        chunker = SemanticChunker(chunk_tokens=40, overlap_tokens=10)
+        doc = ParsedDocument(
+            filename="form.pdf",
+            blocks=[
+                self._table("| A | 1 |\n| --- | --- |", char_start=0),
+                _para("First part of the notes. " * 6, char_start=30),
+                _para("Second part of the notes. " * 6, char_start=200),
+                self._table("| B | 2 |\n| --- | --- |", char_start=400),
+                _heading("Checklist", level=1, char_start=430),
+                _para(
+                    "Name matches passport: Yes",
+                    char_start=445,
+                    heading_path=["Checklist"],
+                ),
+            ],
+            total_pages=1,
+        )
+        chunks = chunker.chunk_document(doc)
+        self._assert_no_overlap_only(chunks)
+        notes = [c for c in chunks if "notes" in c.text]
+        # The second notes chunk starts with the tail of the first one.
+        assert len(notes) == 2 and "First part" in notes[1].text
+
+
 class TestRecursiveChunkerCompat:
     """The legacy class name still works — it just delegates to SemanticChunker."""
 

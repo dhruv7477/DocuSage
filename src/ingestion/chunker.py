@@ -148,6 +148,11 @@ class SemanticChunker:
         chunks: list[TextChunk] = []
         current: list[ParsedBlock] = []
         current_token_count = 0
+        # How many blocks at the start of `current` are the overlap carried
+        # from the last chunk. Only `current` with more than that is new
+        # text: the carry-over alone repeats text already in a chunk, and
+        # flushing it made a chunk with char_start == char_end.
+        carried = 0
 
         for block in document.blocks:
             if not block.text.strip():
@@ -161,11 +166,12 @@ class SemanticChunker:
 
             # Tables are emitted as their own chunk regardless of size.
             if block.block_type == "table":
-                if current and not lead:
+                if len(current) > carried and not lead:
                     chunks.append(self._flush(current, len(chunks)))
                     current = (
                         self._build_overlap(chunks[-1]) if self._overlap_tokens else []
                     )
+                    carried = len(current)
                     current_token_count = sum(
                         self._token_count(b.text) for b in current
                     )
@@ -180,19 +186,19 @@ class SemanticChunker:
                     )
                 )
                 if lead:
-                    current, current_token_count = [], 0
+                    current, current_token_count, carried = [], 0, 0
                 continue
 
             # If this block alone exceeds the budget, hard-split it
             # at sentence boundaries; very rare, but defensive.
             if block_tokens > self._chunk_tokens:
-                if current and not lead:
+                if len(current) > carried and not lead:
                     chunks.append(self._flush(current, len(chunks)))
                 for i, sub in enumerate(self._split_oversized_block(block)):
                     chunks.append(
                         self._flush([*lead, sub] if i == 0 else [sub], len(chunks))
                     )
-                current, current_token_count = [], 0
+                current, current_token_count, carried = [], 0, 0
                 continue
 
             # Heading boundary: flush whatever's in flight so the next
@@ -204,9 +210,10 @@ class SemanticChunker:
             # Headings do not count toward the budget, so chunks split where
             # they did before headings joined their text (and embed the same).
             if block.block_type == "heading":
-                if current and not lead:
-                    chunks.append(self._flush(current, len(chunks)))
-                    current, current_token_count = [], 0
+                if not lead:
+                    if len(current) > carried:
+                        chunks.append(self._flush(current, len(chunks)))
+                    current, current_token_count, carried = [], 0, 0
                 current.append(block)
                 continue
 
@@ -217,16 +224,20 @@ class SemanticChunker:
                 and current
                 and not lead
             ):
-                chunks.append(self._flush(current, len(chunks)))
-                current = (
-                    self._build_overlap(chunks[-1]) if self._overlap_tokens else []
-                )
+                if len(current) > carried:
+                    chunks.append(self._flush(current, len(chunks)))
+                    current = (
+                        self._build_overlap(chunks[-1]) if self._overlap_tokens else []
+                    )
+                else:
+                    current = []  # the carry-over alone; this block starts afresh
+                carried = len(current)
                 current_token_count = sum(self._token_count(b.text) for b in current)
 
             current.append(block)
             current_token_count += block_tokens
 
-        if current:
+        if len(current) > carried:
             chunks.append(self._flush(current, len(chunks)))
         _drop_repeated_title(chunks)
 
