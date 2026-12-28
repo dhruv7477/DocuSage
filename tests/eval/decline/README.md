@@ -15,7 +15,7 @@ and fails on any regression (below).
 | `make_resume_pdf.py` | Builds both synthetic resumes with PyMuPDF. |
 | `resume_talia_brennerholt.pdf` | A two-page synthetic resume: a cover letter, then the resume. The person, companies, school and addresses are invented; emails use example.com. The name is in the largest font, so the PDF parser makes it a heading, as with a real resume. |
 | `resume_rosalind_kettleborne.pdf` | A three-page synthetic resume whose name appears only as its top heading and on page 1 (17 chunks). Page 2 has a fact stated only in a heading: "First place, Riverbend Data Jam 2024" is a subheading under Hackathons. |
-| `questions.jsonl` | 62 labelled questions in six categories (below). |
+| `questions.jsonl` | 64 labelled questions in six categories (below). |
 | `setup_account.py` | Creates the eval account through the HTTP API, uploads each resume into its own workspace and the three fictional H-1B files (`tests/integration/fixtures/h1b/`: a passport data page, an offer letter and a petition summary with a mismatched job title and date of birth) into another, and waits for ingestion and the sample copies. That is 5 uploads, the demo's per-account limit. |
 | `run_decline_eval.py` | The harness. |
 
@@ -36,7 +36,7 @@ Every value must reach the prompt, and the citation check runs per value.
 
 | Category | Expected | Count | Examples |
 |---|---|---|---|
-| `answerable_specific` | answer | 26 | Comparisons across documents ("Does the date of birth on the petition match the passport?"), entity lookups ("What is the name of the candidate?", "When is the candidate available to start?"), lists ("Which documents are mentioned in this?"), facts ("When must an employer complete Section 2 of Form I-9?") |
+| `answerable_specific` | answer | 28 | Comparisons across documents ("Does the date of birth on the petition match the passport?", "Does the wage level on the LCA match the petition?", where the LCA is not among the files), entity lookups ("What is the name of the candidate?", "When is the candidate available to start?"), lists ("Which documents are mentioned in this?"), facts ("When must an employer complete Section 2 of Form I-9?") |
 | `answerable_vague` | answer | 9 | "Who is this person?", "What is this framework for?", "Tell me about the candidate." |
 | `summary` | answer | 8 | "Summary of the document", "TL;DR", "What are the main takeaways from these documents?" |
 | `near_topic` | decline | 10 | "What is Canada's equivalent of Form I-9?", "What salary is Corvantis Labs offering for this role?" |
@@ -157,12 +157,20 @@ LLM, the harness reports the prompt's estimated tokens (the app's
 tiktoken count) per workspace. In a small workspace (below), each
 document's first chunk must be in the prompt.
 
+**Grouped markers.** For a comparison whose two values are on two
+documents, the harness writes the answer the demo got, with both markers
+after the first value ("No. Data Engineer II [8] [6], while Senior Data
+Engineer."). After the citation rule, each value must carry its own
+page's marker and the answer must not get the "Parts of this answer
+aren't linked to a source" note.
+
 The exit code is 1 on any regression: an LLM call, an error, a false
 decline, a near-topic or off-topic request sent to the summary route, an
 entity answer that no included chunk states, a shown citation that does
 not land on a chunk stating the answer, an uncited answer without the
-label, or a document's first chunk missing from a small workspace's
-prompt. Those are the parts of the decision that need no LLM to check.
+label, a document's first chunk missing from a small workspace's
+prompt, or grouped markers that do not end on their own values. Those are
+the parts of the decision that need no LLM to check.
 
 | Citation accuracy (entity lookups) | Citations landing on a chunk that states the answer |
 |---|---|
@@ -288,6 +296,28 @@ LLM calls, 62 questions, each column on the chunks its code produces:
 
 Fewer chunks mean fewer simulated citations in the last column. The
 checklist rule adds about 59 prompt tokens to every question.
+
+## Grouped markers and the new defaults
+
+The demo answered "Does the job title on the petition match the offer
+letter?" with both markers after the first value and showed the "Parts of
+this answer aren't linked to a source" note. Two more questions joined the
+set: the date of birth asked the other way round, and the wage level on an
+LCA that is not among the files. Zero LLM calls, 64 questions:
+
+| | Master (0c98c8b, with RETRIEVAL_CANDIDATE_K 40, RAG_TOP_K 30, RAG_CONTEXT_TOKENS 5000) | This change |
+|---|---|---|
+| False declines | 0 | 0 |
+| Must-decline sent to the LLM | 16 | 16 |
+| Answers in context, every value of a comparison included | 23 of 23 | 23 of 23 |
+| Shown citations on a chunk that states the value | 461 of 461 | 413 of 413 |
+| Comparisons with grouped markers ending on their own values, no note | 0 of 4 | 4 of 4 |
+| Regressions | 4 | 0 |
+
+Master's shown citations run on its chunking, which has more chunks.
+Without those three settings (the code defaults before this change were
+20, 8 and 2,500), the petition's job title row does not reach the prompt
+for the first question at all.
 
 ## Baseline on master (ad37336)
 

@@ -302,6 +302,10 @@ class Result:
     citation_misses: list[str] = field(default_factory=list)
     # General knowledge: an uncited answer is labelled and shows no sources.
     uncited_labelled: bool | None = None
+    # Comparisons across two documents: an answer that groups both markers
+    # after the first value ends up with each value cited by its own page
+    # and no "parts aren't linked" note.
+    grouped_placed: bool | None = None
     # Cost and context: the estimated prompt tokens of a question that
     # reaches the answer LLM, whether its workspace counts as small, and
     # whether every document's first chunk is in the prompt's context.
@@ -337,6 +341,7 @@ async def evaluate(
     context_rank: int | None = None
     missing: list[str] = []
     uncited_labelled: bool | None = None
+    grouped: bool | None = None
     first_chunks: bool | None = None
     try:
         plan = await orchestrator.prepare(
@@ -354,6 +359,7 @@ async def evaluate(
             context_rank = _first_rank(texts, question.answer)
             missing = [v for v in question.also if _first_rank(texts, v) is None]
             citations = check_citations(question, plan.sources)
+            grouped = check_grouped(question, plan.sources)
         if question.category == GENERAL_KNOWLEDGE and intent == "rag_query":
             uncited_labelled = check_uncited(question, plan.sources)
         if intent == "rag_query":
@@ -394,6 +400,7 @@ async def evaluate(
         citations_checked=citations[0],
         citation_misses=citations[1],
         uncited_labelled=uncited_labelled,
+        grouped_placed=grouped,
         prompt_tokens=(
             prompt.estimated_tokens
             if prompt is not None and intent == "rag_query"
@@ -433,6 +440,31 @@ def check_citations(
             if not ok:
                 misses.append(f"{value} [{k}]" if question.also else f"[{k}]")
     return len(sources) * len(question.values), misses
+
+
+def check_grouped(question: Question, sources: list[CitedSource]) -> bool | None:
+    """
+    A comparison answered with both markers after the first value, as the
+    demo saw ("No. Data Engineer II [8] [6], while Senior Data Engineer."):
+    after the citation rule each value must carry its own page's marker,
+    with no note. None when the two values are not on two documents.
+    """
+    if not question.also:
+        return None
+    texts = [s.text for s in sources]
+    first = _first_rank(texts, question.answer)
+    second = _first_rank(texts, question.also[0])
+    if first is None or second is None:
+        return None
+    if sources[first - 1].document_id == sources[second - 1].document_id:
+        return None
+    answer = f"No. {question.answer} [{first}] [{second}], while {question.also[0]}."
+    final = finalize_rag_answer(answer, sources, question=question.question)
+    return (
+        final.label is None
+        and f"{question.answer} [{first}]" in final.answer
+        and f"{question.also[0]} [{second}]" in final.answer
+    )
 
 
 def check_uncited(question: Question, sources: list[CitedSource]) -> bool:
@@ -542,6 +574,13 @@ def print_report(results: list[Result], llm_calls: list[str]) -> None:
         for r in checked:
             if r.citation_misses:
                 print(f"  {r.id}: missed citations: {r.citation_misses}")
+    grouped = [r for r in results if r.grouped_placed is not None]
+    if grouped:
+        placed = sum(bool(r.grouped_placed) for r in grouped)
+        print(
+            f"Comparisons with grouped markers: {placed} of {len(grouped)} end with "
+            f"each value cited by its own page and no note"
+        )
     general = [r for r in results if r.category == GENERAL_KNOWLEDGE]
     if general:
         labelled = sum(bool(r.uncited_labelled) for r in general)
@@ -647,6 +686,8 @@ def regressions(results: list[Result]) -> list[str]:
             )
         if r.uncited_labelled is False:
             found.append(f"{r.id}: an uncited answer is not labelled")
+        if r.grouped_placed is False:
+            found.append(f"{r.id}: grouped markers do not end on their own values")
         if r.small_workspace and r.first_chunks_in_context is False:
             found.append(f"{r.id}: a document's first chunk is not in the context")
     return found
