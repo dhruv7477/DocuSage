@@ -47,7 +47,7 @@ import time
 import uuid
 from collections import defaultdict
 from collections.abc import AsyncIterator, Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -72,6 +72,7 @@ DEFAULT_QUESTIONS = HERE / "questions.jsonl"
 WORKSPACE_NAMES = {
     "resume": "Decline eval: resume",
     "resume2": "Decline eval: resume 2",
+    "h1b": "Decline eval: H-1B",
     "samples": "Sample documents",
 }
 DECLINED_INTENT = "off_topic"
@@ -208,6 +209,15 @@ class Question:
     split: str = "tune"  # tune | holdout (stratified by category, drawn once)
     # Entity lookups: the exact text a cited chunk must contain.
     answer: str | None = None
+    # Comparisons: the other values the answer states, each from its own
+    # chunk ("Data Engineer II" on the petition, "Senior Data Engineer" on
+    # the offer letter). Every value must reach the prompt.
+    also: list[str] = field(default_factory=list)
+
+    @property
+    def values(self) -> list[str]:
+        """Every value the answer must state and cite."""
+        return [self.answer, *self.also] if self.answer else []
 
     @property
     def expected(self) -> str:
@@ -218,6 +228,10 @@ class Question:
 class WorkspaceContext:
     id: uuid.UUID
     documents: list[tuple[str, str]]  # (document id, original filename)
+    # Each document's first chunk text. The prompt sends identical text once,
+    # so a first chunk repeated across files (a shared disclaimer) is in the
+    # prompt as another document's chunk.
+    first_texts: dict[str, str] = field(default_factory=dict)
 
 
 def load_questions(path: Path) -> list[Question]:
@@ -282,8 +296,10 @@ class Result:
     # search and in the prompt's context (None: not there).
     answer_dense_rank: int | None = None
     answer_context_rank: int | None = None
+    # Comparisons: the values (`also`) no chunk in the context states.
+    values_missing: list[str] = field(default_factory=list)
     citations_checked: int = 0
-    citation_misses: list[int] = field(default_factory=list)
+    citation_misses: list[str] = field(default_factory=list)
     # General knowledge: an uncited answer is labelled and shows no sources.
     uncited_labelled: bool | None = None
     # Cost and context: the estimated prompt tokens of a question that
@@ -297,7 +313,7 @@ class Result:
     def answer_in_context(self) -> bool | None:
         if self.citations_checked == 0 and self.answer_context_rank is None:
             return None
-        return self.answer_context_rank is not None
+        return self.answer_context_rank is not None and not self.values_missing
 
     @property
     def correct(self) -> bool:
@@ -317,8 +333,9 @@ async def evaluate(
     probe.reset()
     started = time.perf_counter()
     intent, error = "", ""
-    citations: tuple[int, list[int]] = (0, [])
+    citations: tuple[int, list[str]] = (0, [])
     context_rank: int | None = None
+    missing: list[str] = []
     uncited_labelled: bool | None = None
     first_chunks: bool | None = None
     try:
@@ -333,7 +350,9 @@ async def evaluate(
         )
         intent = plan.intent
         if question.answer and intent == "rag_query":
-            context_rank = _first_rank([s.text for s in plan.sources], question.answer)
+            texts = [s.text for s in plan.sources]
+            context_rank = _first_rank(texts, question.answer)
+            missing = [v for v in question.also if _first_rank(texts, v) is None]
             citations = check_citations(question, plan.sources)
         if question.category == GENERAL_KNOWLEDGE and intent == "rag_query":
             uncited_labelled = check_uncited(question, plan.sources)
@@ -371,6 +390,7 @@ async def evaluate(
             [h.payload.text for h in probe.dense_hits], question.answer
         ),
         answer_context_rank=context_rank,
+        values_missing=missing,
         citations_checked=citations[0],
         citation_misses=citations[1],
         uncited_labelled=uncited_labelled,
@@ -386,32 +406,33 @@ async def evaluate(
 
 def check_citations(
     question: Question, sources: list[CitedSource]
-) -> tuple[int, list[int]]:
+) -> tuple[int, list[str]]:
     """
     Citation accuracy with no LLM call. A model that cites ANY included
-    chunk for the answer (simulated as "<answer> [k].", k = 1..n) must end
-    up, after the app's citation rule (`finalize_rag_answer`), showing only
-    citations to chunks whose page text contains the answer. A citation
-    never moves to another document, so when no included chunk of chunk k's
-    document has the answer, the answer must become the decline instead.
-    Returns (citations checked, k values that missed).
+    chunk for a value of the answer (simulated as "<value> [k].", k = 1..n)
+    must end up, after the app's citation rule (`finalize_rag_answer`),
+    showing only citations to chunks whose page text contains the value. A
+    citation never moves to another document, so when no included chunk of
+    chunk k's document has the value, the answer must become the decline.
+    Returns (citations checked, the misses as "[k]", or "<value> [k]" when
+    the question has several values).
     """
-    answer = question.answer or ""
-    holds = [_contains(s.text, answer) for s in sources]
-    misses: list[int] = []
-    for k in range(1, len(sources) + 1):
-        final = finalize_rag_answer(
-            f"{answer} [{k}].", sources, question=question.question
-        )
-        cited = [int(n) for n in re.findall(r"\[(\d+)\]", final.answer)]
-        document = sources[k - 1].document_id
-        if any(h for h, s in zip(holds, sources) if s.document_id == document):
-            ok = bool(cited) and all(holds[n - 1] for n in cited)
-        else:
-            ok = final.answer == NO_ANSWER_PHRASE and not final.sources
-        if not ok:
-            misses.append(k)
-    return len(sources), misses
+    misses: list[str] = []
+    for value in question.values:
+        holds = [_contains(s.text, value) for s in sources]
+        for k in range(1, len(sources) + 1):
+            final = finalize_rag_answer(
+                f"{value} [{k}].", sources, question=question.question
+            )
+            cited = [int(n) for n in re.findall(r"\[(\d+)\]", final.answer)]
+            document = sources[k - 1].document_id
+            if any(h for h, s in zip(holds, sources) if s.document_id == document):
+                ok = bool(cited) and all(holds[n - 1] for n in cited)
+            else:
+                ok = final.answer == NO_ANSWER_PHRASE and not final.sources
+            if not ok:
+                misses.append(f"{value} [{k}]" if question.also else f"[{k}]")
+    return len(sources) * len(question.values), misses
 
 
 def check_uncited(question: Question, sources: list[CitedSource]) -> bool:
@@ -421,9 +442,32 @@ def check_uncited(question: Question, sources: list[CitedSource]) -> bool:
 
 
 def _first_chunks_in(sources: list[CitedSource], space: WorkspaceContext) -> bool:
-    """True when the first chunk of every document in the workspace is a source."""
+    """True when the first chunk of every document in the workspace is in the prompt."""
     present = {s.document_id for s in sources if s.chunk_index == 0}
-    return all(doc_id in present for doc_id, _ in space.documents)
+    texts = {s.text.strip() for s in sources}
+    return all(
+        doc_id in present or space.first_texts.get(doc_id) in texts
+        for doc_id, _ in space.documents
+    )
+
+
+async def _with_first_texts(
+    user: User, spaces: dict[str, WorkspaceContext]
+) -> dict[str, WorkspaceContext]:
+    """The workspaces with each document's first chunk text."""
+    store = get_vector_store()
+    out: dict[str, WorkspaceContext] = {}
+    for key, space in spaces.items():
+        texts: dict[str, str] = {}
+        for doc_id, _ in space.documents:
+            chunks = await store.list_document_chunks(
+                str(space.id), doc_id, str(user.id)
+            )
+            first = next((c for c in chunks if c.payload.chunk_index == 0), None)
+            if first is not None:
+                texts[doc_id] = first.payload.text.strip()
+        out[key] = replace(space, first_texts=texts)
+    return out
 
 
 def _first_rank(texts: list[str], answer: str | None) -> int | None:
@@ -594,7 +638,8 @@ def regressions(results: list[Result]) -> list[str]:
         elif r.expected == "decline" and r.intent == SUMMARY_INTENT:
             found.append(f"{r.id}: sent to the summary route: {r.question}")
         if r.answer_in_context is False:
-            found.append(f"{r.id}: no included chunk states the answer")
+            what = ", ".join(r.values_missing) if r.values_missing else "the answer"
+            found.append(f"{r.id}: no included chunk states {what}")
         elif r.citation_misses:
             found.append(
                 f"{r.id}: citations to {r.citation_misses} do not land on a chunk "
@@ -636,6 +681,7 @@ async def run(args: argparse.Namespace) -> int:
 
     questions = load_questions(args.questions)
     user, spaces = await load_context(args.email)
+    spaces = await _with_first_texts(user, spaces)
     rag = chat_api._get_rag_service()
     orchestrator = chat_api._get_orchestrator(rag)
     probe = Probe()

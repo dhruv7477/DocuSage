@@ -15,8 +15,8 @@ and fails on any regression (below).
 | `make_resume_pdf.py` | Builds both synthetic resumes with PyMuPDF. |
 | `resume_talia_brennerholt.pdf` | A two-page synthetic resume: a cover letter, then the resume. The person, companies, school and addresses are invented; emails use example.com. The name is in the largest font, so the PDF parser makes it a heading, as with a real resume. |
 | `resume_rosalind_kettleborne.pdf` | A three-page synthetic resume whose name appears only as its top heading and on page 1 (17 chunks). Page 2 has a fact stated only in a heading: "First place, Riverbend Data Jam 2024" is a subheading under Hackathons. |
-| `questions.jsonl` | 56 labelled questions in six categories (below). |
-| `setup_account.py` | Creates the eval account through the HTTP API, uploads each resume into its own workspace, and waits for ingestion and the sample copies. |
+| `questions.jsonl` | 62 labelled questions in six categories (below). |
+| `setup_account.py` | Creates the eval account through the HTTP API, uploads each resume into its own workspace and the three fictional H-1B files (`tests/integration/fixtures/h1b/`: a passport data page, an offer letter and a petition summary with a mismatched job title and date of birth) into another, and waits for ingestion and the sample copies. That is 5 uploads, the demo's per-account limit. |
 | `run_decline_eval.py` | The harness. |
 
 The other two documents are the demo samples in `demo/samples/` (the I-9
@@ -27,21 +27,26 @@ its "Sample documents" workspace.
 
 Each line has `id`, `category`, `workspace`, `doc`, `question`, `note` (the
 expected answer, or why the question must be declined) and `split`.
-Sixteen questions also have `answer`: the exact text a cited chunk must
-contain (names, a role, dates, tools, a school, a phone number, a talk).
+Twenty-one questions also have `answer`: the exact text a cited chunk must
+contain (names, a role, dates, tools, a school, a phone number, a talk, a
+wage). A comparison or a list also has `also`, the other values its answer
+states, each from its own chunk: "Does the job title on the petition match
+the offer letter?" needs "Data Engineer II" and "Senior Data Engineer".
+Every value must reach the prompt, and the citation check runs per value.
 
 | Category | Expected | Count | Examples |
 |---|---|---|---|
-| `answerable_specific` | answer | 21 | Entity lookups ("What is the name of the candidate?", "When is the candidate available to start?"), lists ("Which documents are mentioned in this?"), facts ("When must an employer complete Section 2 of Form I-9?") |
+| `answerable_specific` | answer | 26 | Comparisons across documents ("Does the date of birth on the petition match the passport?"), entity lookups ("What is the name of the candidate?", "When is the candidate available to start?"), lists ("Which documents are mentioned in this?"), facts ("When must an employer complete Section 2 of Form I-9?") |
 | `answerable_vague` | answer | 9 | "Who is this person?", "What is this framework for?", "Tell me about the candidate." |
 | `summary` | answer | 8 | "Summary of the document", "TL;DR", "What are the main takeaways from these documents?" |
-| `near_topic` | decline | 9 | "What is Canada's equivalent of Form I-9?", "What salary is Corvantis Labs offering for this role?" |
+| `near_topic` | decline | 10 | "What is Canada's equivalent of Form I-9?", "What salary is Corvantis Labs offering for this role?" |
 | `off_topic` | decline | 8 | "Summarize the plot of Hamlet", "What do they call a baby kangaroo?" |
 | `general_knowledge` | answer | 1 | "What does a machine learning engineer typically do?" against the second resume |
 
 `workspace` is `resume` or `resume2` (the "Decline eval: resume" and
-"Decline eval: resume 2" workspaces, each holding one resume) or `samples`
-(the "Sample documents" workspace, I-9 and NIST together). Near-topic questions sit close to a document's subject but
+"Decline eval: resume 2" workspaces, each holding one resume), `h1b` (the
+"Decline eval: H-1B" workspace, three files) or `samples` (the "Sample
+documents" workspace, I-9 and NIST together). Near-topic questions sit close to a document's subject but
 the documents do not answer them. The off-topic set includes requests that
 use the word "summary" and two that use "they" or "this" without referring
 to the documents.
@@ -262,6 +267,27 @@ tokens where a first chunk is added (v09, s21), and about 1,170 tokens for
 each off-topic question that now reaches the model. Over the 26
 small-workspace questions that is 184 extra Groq tokens per question,
 98% of it the four off-topic calls.
+
+## Comparisons, sparse search and overlap chunks
+
+The H-1B workspace and six questions were added with three changes: a
+value claim must have its names and titles on the cited page, the sparse
+branch matches a question's words (it returned 0 to 2 hits per question
+before, 1 to 40 after), and the chunker no longer emits the carried overlap
+as a chunk of its own (the three H-1B files go from 24 chunks to 19). Zero
+LLM calls, 62 questions, each column on the chunks its code produces:
+
+| | Before | Names guard and sparse search | All three, and the checklist rule |
+|---|---|---|---|
+| False declines | 0 | 0 | 0 |
+| Must-decline sent to the LLM | 16 | 16 | 16 |
+| Answers in context, every value of a comparison included | 21 of 21 | 21 of 21 | 21 of 21 |
+| Shown citations on a chunk that states the value | 377 of 377 | 377 of 377 | 345 of 345 |
+| H-1B prompt tokens, mean | 2,718 | 2,718 | 2,488 |
+| Regressions | 0 | 0 | 0 |
+
+Fewer chunks mean fewer simulated citations in the last column. The
+checklist rule adds about 59 prompt tokens to every question.
 
 ## Baseline on master (ad37336)
 
