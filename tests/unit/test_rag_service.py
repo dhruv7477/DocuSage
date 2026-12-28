@@ -416,6 +416,14 @@ class TestAnswerGate:
         assert settings.abstention_reranker_threshold == 0.5
         assert settings.abstention_cosine_threshold == 0.48
 
+    def test_retrieval_defaults_send_a_small_workspace_whole(self):
+        # Set by hand on the demo server on 16 December, after the petition's
+        # job title row (rank 6 and 8 of 21) missed an 8-chunk prompt.
+        settings = Settings()
+        assert settings.retrieval_candidate_k == 40
+        assert settings.rag_top_k == 30
+        assert settings.rag_context_tokens == 5000
+
 
 def _chunk(
     doc_id: str, index: int, text: str = "", cosine: float = 0.5

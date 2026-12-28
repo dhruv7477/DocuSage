@@ -160,8 +160,11 @@ class Settings(BaseSettings):
     # Recall-first defaults: pull a wide candidate pool with no score
     # threshold, then let the cross-encoder reranker order them. The
     # answer gate (abstention_*_threshold below) replaces the previous
-    # hard threshold filter.
-    rag_top_k: int = 8
+    # hard threshold filter. Up to 30 chunks reach the prompt (within
+    # rag_context_tokens): a question that compares documents needs rows the
+    # reranker scores low, such as a petition's job title against an offer
+    # letter's (they came back at ranks 6 and 8 of 21).
+    rag_top_k: int = 30
     rag_score_threshold: float = 0.0
     chunk_size: int = 800
     chunk_overlap: int = 150
@@ -186,9 +189,11 @@ class Settings(BaseSettings):
     # about 400 MB extra at 32 and 160 MB at 8, at the same speed on CPU.
     # The demo compose uses 8.
     reranker_batch_size: int = Field(default=32, ge=1)
-    # Candidates fetched per retrieval branch before fusion+reranking.
-    # Kept at 20 for CPU — the reranker is O(n) so fewer candidates = faster.
-    retrieval_candidate_k: int = 20
+    # Candidates fetched per retrieval branch before fusion+reranking. With
+    # 40, a workspace of up to 39 chunks is retrieved whole and counts as
+    # small (rag_service), so every chunk of a few short documents reaches
+    # the prompt. The reranker costs grow with it (O(n) on CPU).
+    retrieval_candidate_k: int = 40
     # The answer gate. A question is declined without an LLM call only when
     # BOTH its top reranker score and its top dense cosine are below these;
     # everything else goes to the LLM, which can still say the documents
@@ -238,9 +243,10 @@ class Settings(BaseSettings):
     # the first message; a warm 1.5B classify is only a few seconds.
     router_timeout_seconds: float = 30.0
     router_max_tokens: int = 150
-    # Prompt token budgets. CPU prefill is the latency bottleneck on a
-    # local 7B model — 2500 context tokens ≈ 10-25s faster than 4000.
-    rag_context_tokens: int = 2500
+    # Prompt token budgets. 5000 context tokens hold 30 short chunks; a
+    # prompt is then about 6K tokens. On a local 7B model CPU prefill is the
+    # bottleneck, so set 2500 there (about 10-25 s faster than 4000).
+    rag_context_tokens: int = 5000
     rag_history_tokens: int = 1000
     # DocSummaryService (map-reduce over a document's chunks).
     # Material up to this many tokens is summarized in ONE streamed pass;

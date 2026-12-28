@@ -216,8 +216,8 @@ gate.
 ## Small workspaces
 
 A workspace is small when dense search returns every chunk the user can
-search there (fewer hits than `RETRIEVAL_CANDIDATE_K`, 20) and they all
-fit the prompt's context budget (`RAG_CONTEXT_TOKENS`, 2,500, counted the
+search there (fewer hits than `RETRIEVAL_CANDIDATE_K`, 40) and they all
+fit the prompt's context budget (`RAG_CONTEXT_TOKENS`, 5,000, counted the
 way the prompt builder counts). Then each document's first chunk always
 joins the prompt, after the reranker's top 8, and the answer gate never
 declines: the LLM decides. Both resumes qualify (8 chunks are 834 tokens,
