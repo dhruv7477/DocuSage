@@ -13,6 +13,7 @@ import ReactMarkdown, { type Components } from 'react-markdown'
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize'
 import remarkBreaks from 'remark-breaks'
 import remarkGfm from 'remark-gfm'
+import { closeOpenBold, normalizeSpaces } from './answerText'
 import { normalizeCitations } from './citations'
 
 interface MdNode {
@@ -93,11 +94,15 @@ export function AnswerMarkdown({
   content,
   sourceCount = 0,
   renderCitation,
+  streaming = false,
 }: {
   content: string
   sourceCount?: number
   renderCitation?: (n: number) => ReactNode
+  /** A partial answer, still arriving: an unclosed ** is closed. */
+  streaming?: boolean
 }) {
+  const text = normalizeSpaces(normalizeCitations(content))
   const components: Components = {
     ...STYLED,
     span: ({ node: _node, ...props }) => {
@@ -111,7 +116,7 @@ export function AnswerMarkdown({
       rehypePlugins={[[rehypeSanitize, SCHEMA]]}
       components={components}
     >
-      {normalizeCitations(content)}
+      {streaming ? closeOpenBold(text) : text}
     </ReactMarkdown>
   )
 }

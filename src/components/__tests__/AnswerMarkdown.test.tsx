@@ -30,6 +30,17 @@ describe('AnswerMarkdown', () => {
     ])
   })
 
+  it('shows ordinary spaces where the model wrote narrow ones', () => {
+    const { container } = renderAnswer('The petition lists **Data Engineer\u202fII** [1].')
+    expect(container.querySelector('strong')?.textContent).toBe('Data Engineer II')
+  })
+
+  it('shows bold that is still streaming as bold, never as asterisks', () => {
+    const { container } = render(<AnswerMarkdown content="No. The petition lists **Data Engi" streaming />)
+    expect(container.textContent).not.toContain('*')
+    expect(container.querySelector('strong')?.textContent).toBe('Data Engi')
+  })
+
   it('puts a chip where each marker was, also inside bold text and lists', () => {
     renderAnswer('- Petition: **03/14/1995 [1]**\n- Passport: 14/03/1994 【3】')
     expect(screen.getByRole('button', { name: 'Source 1' }).closest('strong')).not.toBeNull()
