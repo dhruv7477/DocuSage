@@ -145,6 +145,23 @@ _MONTH_DAY_RE = re.compile(
     rf"\b({_MONTH})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?,?\s+(\d{{4}})\b"
 )
 _RUN_END = (",", ";", ":", ".", "!", "?")
+# A claim that says what the documents do not show ("The LCA is not among
+# your documents."). It needs no citation, so losing one that does not
+# support it leaves nothing unlinked.
+_ABSENCE_RE = re.compile(
+    r"\b(?:"
+    r"not (?:among|in|included|provided|attached|available|present|part of"
+    r"|listed|stated|given|shown|mentioned|specified)"
+    r"|(?:does|do|did)(?: not|n't) (?:state|list|include|mention|show|give|say"
+    r"|specify|contain|provide)"
+    r"|(?:is|are|was|were)(?: not|n't) (?:stated|listed|given|shown|mentioned"
+    r"|specified|provided|included)"
+    r"|no (?:[\w-]+ ){0,4}(?:is|are) (?:given|listed|stated|mentioned|provided"
+    r"|shown|included)"
+    r"|missing|absent|nowhere"
+    r")\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -267,7 +284,7 @@ def ground_citations(
         elif targets:
             lead = _LEADING_SPACE_RE.match(group.group()).group()  # type: ignore[union-attr]
             parts.append(lead + "".join(f"[{t}]" for t in targets))
-        else:
+        elif not _states_absence(claim):
             unlinked += 1
         last = group.end()
 
@@ -323,18 +340,22 @@ def finalize_rag_answer(
     Apply the citation rule to a validated document answer whose markers
     index the context-ordered `sources` (source n backs [n]).
 
-    - The model's own decline keeps its text and shows no sources.
-    - An answer that cites nothing is general knowledge: its text, the
-      `NOT_FROM_DOCUMENTS` label, no sources.
+    - The model's own decline keeps its text and shows no sources, and so
+      does an uncited answer that only says what the documents do not show.
+    - Any other answer that cites nothing is general knowledge: its text,
+      the `NOT_FROM_DOCUMENTS` label, no sources.
     - Otherwise each citation is grounded; when none survives, no claim
       about the documents is supported and the answer is the decline.
     - When some survive but a claim lost all of its citations, the answer
       keeps that claim and gets the `PARTS_UNLINKED` label. A sentence the
-      model never cited does not count.
+      model never cited does not count, nor one that only says what the
+      documents do not show.
     """
     if answer.strip().startswith(NO_ANSWER_PHRASE):
         return FinalAnswer(answer, [])
     if not _MARKER_RE.search(answer):
+        if _states_absence(answer):
+            return FinalAnswer(answer, [])
         log.info("answer_not_from_documents", preview=answer[:120])
         return FinalAnswer(answer, [], NOT_FROM_DOCUMENTS)
     grounded = ground_citations(
@@ -369,6 +390,14 @@ def _claim(text: str) -> str:
         if m.group() == "\n" or not _ends_abbreviation(text[: m.end()])
     ]
     return text[starts[-1] :] if starts else text
+
+
+def _states_absence(claim: str) -> bool:
+    """
+    The claim says what the documents do not show and states no value: no
+    number, amount, date or code ("I-200-00000-000000") at all.
+    """
+    return bool(_ABSENCE_RE.search(claim)) and not any(c.isdigit() for c in claim)
 
 
 def _ends_abbreviation(text: str) -> bool:
@@ -514,10 +543,20 @@ def _numbers_on_page(numbers: set[str], page: set[str]) -> bool:
     """
     At least one number is specific, every specific one is on the page, and
     every other one is on it too or is part of a date or code there ("14
-    March 1995" against "03/14/1995"; a different year is not).
+    March 1995" against "03/14/1995"; a different year is not). A numeric
+    date is on the page when the page has the same date in any form: the
+    petition's "06/21/2032" is the passport's "21/06/2032".
     """
     specific = {w for w in numbers if _is_specific(w)}
-    if not specific or not specific <= page:
+    if not specific:
+        return False
+    # The readings of a numeric date stand for it, rather than each one being
+    # required on the page.
+    dates = {w: _dates(w) for w in specific if _NUMERIC_DATE_RE.fullmatch(w)}
+    readings = set().union(*dates.values())
+    if not all(w in page or found & page for w, found in dates.items()):
+        return False
+    if not specific - dates.keys() - readings <= page:
         return False
     parts = {
         part.lstrip("0")

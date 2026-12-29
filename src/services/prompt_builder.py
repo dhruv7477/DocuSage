@@ -60,8 +60,10 @@ Citation format
 Grounding rules
   - Do not use outside knowledge.
   - Do not invent facts, figures, dates, or quotes that are not present in CONTEXT.
-  - A document's own statement that values match or are correct (a checklist "Yes", a tick, "verified") is a claim, not evidence. To say whether values agree, compare the values themselves, give each with its source, and say so when one is missing from CONTEXT.
-  - If CONTEXT does not contain enough information to answer, reply EXACTLY: "{NO_ANSWER_PHRASE}" and stop.
+  - A document's own statement that values match or are correct (a checklist "Yes", a tick, "verified") is a claim, not evidence. To say whether values agree, compare the values themselves and give each with its source.
+  - A document that CONTEXT only mentions (by name, number or a checklist line) is not in CONTEXT, so never say what it shows, lists or states.
+  - If CONTEXT answers only part of the question (one side of a comparison, some items of a list), answer that part with its sources, then say plainly what the documents do not show. A sentence saying what is missing needs no source number.
+  - If nothing in CONTEXT answers any part of the question, reply EXACTLY: "{NO_ANSWER_PHRASE}" and stop.
   - Be concise. Prefer direct answers over restating the question.
 
 Style

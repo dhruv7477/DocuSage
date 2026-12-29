@@ -400,6 +400,17 @@ class TestDatesInWords:
             "The passport gives 14 March 1995 [1].", self.PASSPORT
         ) == {1}
 
+    def test_the_same_date_in_the_other_numeric_order_matches(self):
+        # The petition writes the passport's expiry month first, the passport
+        # day first; a model may restate either in the other order.
+        petition = "| Passport expiry | 06/21/2032 |"
+        passport = "Date of expiry\n\n21/06/2032"
+        assert (
+            self._dropped("The passport expires on 06/21/2032 [1].", passport) == set()
+        )
+        assert self._dropped("The petition gives 21/06/2032 [1].", petition) == set()
+        assert self._dropped("The petition gives 21/07/2032 [1].", petition) == {1}
+
     def test_an_ambiguous_numeric_date_matches_either_reading(self):
         page = "Signed on 03/04/2020."
         assert self._dropped("Signed on 4 March 2020 [1].", page) == set()
@@ -566,3 +577,66 @@ class TestDocuments:
         ]
         assert len(events) == 1
         assert events[0].kwargs["preview"] == "She speaks fluent Portuguese [1]."
+
+
+class TestPartialAnswers:
+    """
+    A question the documents answer only in part ("Does the wage level on the
+    LCA match the petition?" with no LCA among the files) is answered with
+    the part they hold, cited, and a plain sentence on what is missing.
+    """
+
+    PETITION = "| Wage level | III |\n| LCA case number | I-200-00000-000000 (sample) |"
+    PASSPORT = "Passport data page\n| Surname | KULKARNI |"
+    QUESTION = "Does the wage level on the LCA match the petition?"
+
+    def _final(self, answer: str):
+        return finalize_rag_answer(
+            answer,
+            [
+                _source(1, self.PETITION, "petition"),
+                _source(2, self.PASSPORT, "passport"),
+            ],
+            question=self.QUESTION,
+        )
+
+    def test_the_part_held_is_cited_and_the_missing_part_needs_no_source(self):
+        final = self._final(
+            "The petition gives wage level III [1]. The LCA itself is not "
+            "among your documents, so the two cannot be compared."
+        )
+        assert final.label is None
+        assert "III [1]" in final.answer
+
+    def test_a_wrong_source_on_a_sentence_about_what_is_missing_brings_no_note(self):
+        final = self._final(
+            "The petition gives wage level III [1]. The LCA is not included in "
+            "these files [2]."
+        )
+        assert final.label is None
+        assert "[2]" not in final.answer
+        assert "III [1]" in final.answer
+
+    def test_a_claim_with_a_value_still_needs_its_source(self):
+        # "not listed" does not excuse a claim that states a value.
+        final = self._final(
+            "The petition gives wage level III [1]. The LCA case number "
+            "I-200-99999-000000 is not listed in the passport [2]."
+        )
+        assert final.label == PARTS_UNLINKED
+
+    def test_an_unsupported_claim_still_brings_the_note(self):
+        final = self._final(
+            "The petition gives wage level III [1]. The LCA shows level II [2]."
+        )
+        assert final.label == PARTS_UNLINKED
+
+    def test_an_uncited_answer_on_what_is_missing_is_shown_without_a_label(self):
+        final = self._final("The documents do not mention an annual bonus.")
+        assert final.label is None
+        assert final.sources == []
+        assert final.answer == "The documents do not mention an annual bonus."
+
+    def test_an_uncited_answer_with_a_value_is_still_general_knowledge(self):
+        final = self._final("No bonus is listed; bonuses are usually about 10%.")
+        assert final.label == NOT_FROM_DOCUMENTS
