@@ -94,18 +94,7 @@ def render_pdf_page(
                 annot.update()
 
             if crop and rects:
-                union = fitz.Rect(rects[0])
-                for rect in rects[1:]:
-                    union |= rect
-                clip = (
-                    fitz.Rect(
-                        union.x0 - _CROP_PAD_X,
-                        union.y0 - _CROP_PAD_Y,
-                        union.x1 + _CROP_PAD_X,
-                        union.y1 + _CROP_PAD_Y,
-                    )
-                    & page.rect
-                )
+                clip = _crop_clip(page, rects)
 
         region = clip or page.rect
         safe_scale = _capped_scale(region.width, region.height, scale)
@@ -126,6 +115,32 @@ def render_pdf_page(
         )
     finally:
         doc.close()
+
+
+def _crop_clip(page: "fitz.Page", rects: list["fitz.Rect"]) -> "fitz.Rect":
+    """
+    The region of a cropped preview: the lines the passage was found on, as
+    wide as the text on them. A passage found in one column only (a table's
+    values without their labels) would otherwise be shown with every line
+    cut off at the side.
+    """
+    union = fitz.Rect(rects[0])
+    for rect in rects[1:]:
+        union |= rect
+    x0, x1 = union.x0, union.x1
+    for block in page.get_text("blocks"):
+        box = fitz.Rect(block[:4])
+        if box.y1 > union.y0 and box.y0 < union.y1:
+            x0, x1 = min(x0, box.x0), max(x1, box.x1)
+    return (
+        fitz.Rect(
+            x0 - _CROP_PAD_X,
+            union.y0 - _CROP_PAD_Y,
+            x1 + _CROP_PAD_X,
+            union.y1 + _CROP_PAD_Y,
+        )
+        & page.rect
+    )
 
 
 # ── Highlight location ────────────────────────────────────────────
