@@ -456,9 +456,11 @@ def check_grouped(question: Question, sources: list[CitedSource]) -> bool | None
     A comparison answered with both markers after the first value, as the
     demo saw ("No. Data Engineer II [8] [6], while Senior Data Engineer."):
     after the citation rule each value must carry its own page's marker,
-    with no note. None when the two values are not on two documents.
+    with no note. None when the two values are not on two documents, or are
+    one value spelled two ways ("40 per week", "40 hours per week"): then
+    each page supports both claims and a marker may stay on the first.
     """
-    if not question.also:
+    if not question.also or question.also[0] in question.spellings(question.answer):
         return None
     texts = [s.text for s in sources]
     first = _first_rank(texts, question.answer)
