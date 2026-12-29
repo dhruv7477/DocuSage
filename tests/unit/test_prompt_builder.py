@@ -165,32 +165,6 @@ class TestPromptBuilder:
         )
         assert "put each value's own source right after that value" in sys_text
 
-    def test_grounded_prompt_answers_the_part_the_documents_hold(self):
-        # "Does the wage level on the LCA match the petition?" with no LCA in
-        # the files got the bare decline, though the petition gives level III.
-        sys_text = (
-            PromptBuilder()
-            .build(query="Q", search_results=[_make_result("X.")])
-            .messages[0]
-            .content
-        )
-        assert "If CONTEXT answers only part of the question" in sys_text
-        assert "say plainly what the documents do not show" in sys_text
-        assert "If nothing in CONTEXT answers any part of the question" in sys_text
-        assert NO_ANSWER_PHRASE in sys_text
-
-    def test_grounded_prompt_never_reports_a_document_it_only_mentions(self):
-        # Told to answer the part it had, the model wrote that the LCA "shows
-        # the same Wage level III": the petition only gives the LCA's number.
-        sys_text = (
-            PromptBuilder()
-            .build(query="Q", search_results=[_make_result("X.")])
-            .messages[0]
-            .content
-        )
-        assert "A document that CONTEXT only mentions" in sys_text
-        assert "never say what it shows, lists or states" in sys_text
-
     def test_abstention_swaps_to_no_answer_branch(self):
         builder = PromptBuilder()
         result = builder.build(

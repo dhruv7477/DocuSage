@@ -345,15 +345,15 @@ Zero LLM calls, 80 questions:
 
 Master misses c01: a date in one numeric order (the petition's 06/21/2032) did not match the same date in the other (the passport's 21/06/2032), so a citation for it was dropped.
 
-The answer prompt was checked against gpt-oss-120b on the local demo stack, one call per question:
+The answer prompt is unchanged. Three versions of its decline rule were tried against gpt-oss-120b on the local demo stack, one call per question:
 
 | Prompt | Partly answerable or missing value | Full comparisons | Must-decline | Wrong answers |
 |---|---|---|---|---|
 | "Do not decline a comparison with a document missing" | 1 of 1 answered, wrongly | 4 of 4 right | 3 of 3 declined | 1: "the LCA ... shows the same Wage level III and the same $128,000" |
-| This change: answer the part held, say what is missing, never report a document CONTEXT only mentions | 7 of 7 declined | 3 of 3 right | 4 of 4 declined | 0 |
+| Answer the part held, say what is missing, never report a document CONTEXT only mentions | 7 of 7 declined | 3 of 3 right | 4 of 4 declined | 0 |
 | The same with "do not decline" and an example | 2 of 3 answered, 1 declined | not run | 1 of 1 declined | 1 sentence leaning on the checklist |
 
-The second version is the one kept. Its partial answers still decline, but nothing it said was wrong. The checker already accepts a partial answer: a sentence about what is missing needs no citation, and losing one that does not support it brings no note.
+None is kept: the first and third made the model state what the files do not say, and the second changed nothing. On master the same question declines with every passage it needs in the prompt (the petition's "Wage level III" and its "Certified LCA ... (not included in this sample)"); the decline comes from the prompt's rule, not from retrieval. The checker accepts a partial answer whenever the model writes one: a sentence about what is missing needs no citation, and losing one that does not support it brings no note.
 
 ## Baseline on master (ad37336)
 
