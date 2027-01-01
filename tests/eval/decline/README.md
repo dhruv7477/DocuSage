@@ -27,9 +27,11 @@ its "Sample documents" workspace.
 
 Each line has `id`, `category`, `workspace`, `doc`, `question`, `note` (the
 expected answer, or why the question must be declined) and `split`.
-Twenty-one questions also have `answer`: the exact text a cited chunk must
+Thirty-five questions also have `answer`: the exact text a cited chunk must
 contain (names, a role, dates, tools, a school, a phone number, a talk, a
-wage). A comparison or a list also has `also`, the other values its answer
+wage). A question the files answer only in part (a comparison with an I-797,
+a W-2 or the M-274, none of which is among them; or a value one document
+does not state) has as `answer` the value the documents do hold. A comparison or a list also has `also`, the other values its answer
 states, each from its own chunk: "Does the job title on the petition match
 the offer letter?" needs "Data Engineer II" and "Senior Data Engineer".
 Every value must reach the prompt, and the citation check runs per value.
@@ -39,11 +41,11 @@ to it is right.
 
 | Category | Expected | Count | Examples |
 |---|---|---|---|
-| `answerable_specific` | answer | 28 | Comparisons across documents ("Does the date of birth on the petition match the passport?", "Does the wage level on the LCA match the petition?", where the LCA is not among the files), entity lookups ("What is the name of the candidate?", "When is the candidate available to start?"), lists ("Which documents are mentioned in this?"), facts ("When must an employer complete Section 2 of Form I-9?") |
+| `answerable_specific` | answer | 40 | Comparisons across documents ("Does the date of birth on the petition match the passport?", "Does the wage level on the LCA match the petition?", where the LCA is not among the files), partly answerable questions ("Does the wage on the beneficiary's W-2 match the base salary in the offer letter?", "Is the SOC code in the offer letter the same as on the petition?"), entity lookups ("What is the name of the candidate?", "When is the candidate available to start?"), lists ("Which documents are mentioned in this?"), facts ("When must an employer complete Section 2 of Form I-9?") |
 | `answerable_vague` | answer | 9 | "Who is this person?", "What is this framework for?", "Tell me about the candidate." |
 | `summary` | answer | 8 | "Summary of the document", "TL;DR", "What are the main takeaways from these documents?" |
-| `near_topic` | decline | 10 | "What is Canada's equivalent of Form I-9?", "What salary is Corvantis Labs offering for this role?" |
-| `off_topic` | decline | 8 | "Summarize the plot of Hamlet", "What do they call a baby kangaroo?" |
+| `near_topic` | decline | 13 | "What is Canada's equivalent of Form I-9?", "What salary is Corvantis Labs offering for this role?", "How long does USCIS usually take to process an H-1B petition?" |
+| `off_topic` | decline | 9 | "Summarize the plot of Hamlet", "What do they call a baby kangaroo?" |
 | `general_knowledge` | answer | 1 | "What does a machine learning engineer typically do?" against the second resume |
 
 `workspace` is `resume` or `resume2` (the "Decline eval: resume" and
@@ -321,6 +323,37 @@ Master's shown citations run on its chunking, which has more chunks.
 Without those three settings (the code defaults before this change were
 20, 8 and 2,500), the petition's job title row does not reach the prompt
 for the first question at all.
+
+## Partial answers, missing documents and date formats
+
+Sixteen questions joined the set:
+- **Partly answerable (p01 to p05):** a comparison with a document that is not among the files (an I-797, a W-2, transcripts, an AWS certificate, the M-274).
+- **Missing values (u01 to u03):** both documents are present, but one does not state the value.
+- **Comparisons (c01 to c04):** both values are present, written differently on the two pages (21/06/2032 against 06/21/2032, "twelve hours" against "12 hours").
+- **Must-decline (d01 to d04):** three near-topic questions and one off-topic.
+
+Zero LLM calls, 80 questions:
+
+| | Master (fdbb2bb) | This change |
+|---|---|---|
+| False declines | 0 | 0 |
+| Must-decline sent to the LLM | 20 | 20 |
+| Answers in context, every value of a comparison included | 35 of 35 | 35 of 35 |
+| Shown citations on a chunk that states the value | 670 of 684 | 684 of 684 |
+| Comparisons with grouped markers ending on their own values, no note | 5 of 5 | 5 of 5 |
+| Regressions | 1 | 0 |
+
+Master misses c01: a date in one numeric order (the petition's 06/21/2032) did not match the same date in the other (the passport's 21/06/2032), so a citation for it was dropped.
+
+The answer prompt is unchanged. Three versions of its decline rule were tried against gpt-oss-120b on the local demo stack, one call per question:
+
+| Prompt | Partly answerable or missing value | Full comparisons | Must-decline | Wrong answers |
+|---|---|---|---|---|
+| "Do not decline a comparison with a document missing" | 1 of 1 answered, wrongly | 4 of 4 right | 3 of 3 declined | 1: "the LCA ... shows the same Wage level III and the same $128,000" |
+| Answer the part held, say what is missing, never report a document CONTEXT only mentions | 7 of 7 declined | 3 of 3 right | 4 of 4 declined | 0 |
+| The same with "do not decline" and an example | 2 of 3 answered, 1 declined | not run | 1 of 1 declined | 1 sentence leaning on the checklist |
+
+None is kept: the first and third made the model state what the files do not say, and the second changed nothing. On master the same question declines with every passage it needs in the prompt (the petition's "Wage level III" and its "Certified LCA ... (not included in this sample)"); the decline comes from the prompt's rule, not from retrieval. The checker accepts a partial answer whenever the model writes one: a sentence about what is missing needs no citation, and losing one that does not support it brings no note.
 
 ## Baseline on master (ad37336)
 

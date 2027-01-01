@@ -30,7 +30,7 @@ function isPdf(filename: string): boolean {
 function StreamingContent({ content }: { content: string }) {
   return (
     <div>
-      <AnswerMarkdown content={content} />
+      <AnswerMarkdown content={content} streaming />
       <span className="inline-block w-0.5 h-3.5 bg-teal ml-0.5 align-middle animate-blink shadow-teal" />
     </div>
   )

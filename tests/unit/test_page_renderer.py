@@ -110,3 +110,37 @@ class TestRenderSizeCap:
         w1, h1 = _png_dimensions(render_pdf_page(pdf, 1, scale=1.0).png)
         w3, h3 = _png_dimensions(render_pdf_page(pdf, 1, scale=3.0).png)
         assert (w3, h3) == (w1 * 3, h1 * 3)
+
+
+class TestCrop:
+    ADDRESS = "1200 Sample Avenue, Suite 400, Chicago"
+
+    def _table_pdf(self) -> tuple[bytes, float]:
+        """Label and value columns; the address value appears in two rows."""
+        doc = fitz.open()
+        page = doc.new_page()
+        rows = [
+            ("Employer address", self.ADDRESS),
+            ("Job title", "Data Engineer II"),
+            ("Worksite", self.ADDRESS),
+        ]
+        for i, (label, value) in enumerate(rows):
+            y = 100 + 20 * i
+            page.insert_text((72, y), label, fontsize=10)
+            page.insert_text((250, y), value, fontsize=10)
+        right = max(r.x1 for r in page.search_for(self.ADDRESS))
+        data = doc.tobytes()
+        doc.close()
+        return data, right
+
+    def test_a_passage_found_in_one_column_is_shown_with_its_labels(self):
+        # The petition preview showed only the value column between the two
+        # address rows, cutting "Job title | Data Engineer II" at the side.
+        data, right = self._table_pdf()
+        rendered = render_pdf_page(
+            data, 1, highlight_text=self.ADDRESS, scale=1.0, crop=True
+        )
+        width, height = _png_dimensions(rendered.png)
+        assert rendered.highlight_found
+        assert width >= right - 72  # from the labels to the end of the values
+        assert height < 200  # still the passage's band, not the whole page
